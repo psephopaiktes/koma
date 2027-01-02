@@ -364,6 +364,7 @@ class KomaCamera(
             main.post {
                 if (!closed && view.width > 0 && view.height > 0) {
                     view.setTransform(snapshot.transform(view.width, view.height))
+                    (view.parent as? PreviewPane)?.invalidate()
                 }
             }
         }

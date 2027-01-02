@@ -44,9 +44,9 @@ private fun sense(ui: FinderUi, active: Boolean): Inclination {
             override fun onSensorChanged(event: SensorEvent) {
                 val (a,b,z) = event.values
                 val (x,y) = when (view.display?.rotation) {
-                    1 -> -b to a
-                    2 -> -a to -b
-                    3 -> b to -a
+                    android.view.Surface.ROTATION_90 -> -b to a
+                    android.view.Surface.ROTATION_180 -> -a to -b
+                    android.view.Surface.ROTATION_270 -> b to -a
                     else -> a to b
                 }
                 val angle = Math.toDegrees(atan2(x, y).toDouble()).toFloat()

@@ -176,7 +176,9 @@ internal class Framing(lens: CameraLens, controls: Controls, private val display
         val r = (min(visible.width(), visible.height()) * 0.075f).roundToInt().coerceAtLeast(1)
         return Rect(p[0].roundToInt() - r, p[1].roundToInt() - r,
             p[0].roundToInt() + r, p[1].roundToInt() + r).apply {
-            intersect(active.left.toInt(), active.top.toInt(), active.right.toInt(), active.bottom.toInt())
+            if (!intersect(active.left.toInt(), active.top.toInt(), active.right.toInt(), active.bottom.toInt())) {
+                set(active.left.toInt(), active.top.toInt(), active.right.toInt(), active.bottom.toInt())
+            }
         }
     }
 

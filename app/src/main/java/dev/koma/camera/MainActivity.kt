@@ -103,15 +103,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    private fun shutterKey(code: Int) = code == KeyEvent.KEYCODE_VOLUME_DOWN ||
+        code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_CAMERA
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val take = shutter
-        if (take != null && (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
-                    event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_CAMERA)) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) take()
+        if (take != null && shutterKey(keyCode)) {
+            if (event.repeatCount == 0) take()
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
     }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        if (shutter != null && shutterKey(keyCode)) true else super.onKeyUp(keyCode, event)
 }
 
 val Mint = Color(0xffb5ebd5)

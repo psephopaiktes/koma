@@ -232,7 +232,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
 @Composable
 private fun Preview(ui: FinderUi, context: Context) {
     val view = remember { TextureView(context) }
-    AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+    AndroidView(factory = { PreviewPane(view) }, modifier = Modifier.fillMaxSize())
     DisposableEffect(view) {
         var alive = true
         val camera = KomaCamera(context, view) { state ->
