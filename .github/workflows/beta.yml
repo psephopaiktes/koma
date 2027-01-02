@@ -2,7 +2,7 @@ name: KOMA beta
 on:
   push:
     branches: [main]
-    paths: ['dist/beta/**']
+    paths: ['dist/beta/**', '.github/workflows/beta.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,10 +36,17 @@ jobs:
           git init -q
           git apply "$GITHUB_WORKSPACE/dist/beta/signed.patch"
           echo "$signed  KOMA.apk" | sha256sum -c -
-          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH"
-          cert=$(apksigner verify --print-certs KOMA.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          if [[ ! -x "$bt/apksigner" ]]; then sdkmanager 'build-tools;35.0.0'; fi
+          "$bt/apksigner" verify --print-certs KOMA.apk | tee certs.txt
+          cert=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' certs.txt)
           [[ $cert == 0a64b8da5db706e532f61c768cb364489bf887b4e3fae2f8e7ec44a78fb1719f ]]
-          version=$(aapt dump badging KOMA.apk | sed -n "s/^package: name='dev[.]koma[.]camera[.]beta' .*versionName='\([^']*\)'.*/\1/p")
+          "$bt/aapt" dump badging KOMA.apk > package.txt
+          head -n 1 package.txt
+          grep -Fq "package: name='dev.koma.camera.beta' " package.txt
+          version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" package.txt)
           [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test signed install and in-place reinstall on API 33
