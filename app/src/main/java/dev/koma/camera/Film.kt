@@ -129,6 +129,8 @@ internal class Film(
 ) {
     private val snap = recipe.look == Look.SNAP
     private val exposure = SnapExposure.forShot(recipe, raw)
+    private val measuredSnap = snap && raw && exposure != null
+    private val veil = if (measuredSnap) exposure!!.veil else 0f
     private val multiplier = 2.0.pow(
         baselineEv + recipe.editEv.coerceIn(-5f, 5f) + (exposure?.stops ?: 0.0)
     ).toFloat()
@@ -142,10 +144,7 @@ internal class Film(
     // toe and shoulder. Display sources already have a shoulder; avoid applying it twice.
     internal fun tone(x: Float): Float {
         if (raw) {
-            if (!snap) {
-                val h = camera.map(x)
-                return h * (h + 0.28f) / (h * (h + 0.545f) + 0.24f)
-            }
+            if (!snap) return CameraResponse.tone(camera.map(x))
             val h = exposure?.printLight(x) ?: x
             return h * (h + 0.12f) / (h * (h + 0.38f) + 0.195f)
         }
@@ -161,10 +160,28 @@ internal class Film(
         return v xor (v ushr 16)
     }
 
-    private fun finish(r: Float, g: Float, b: Float, x: Int, y: Int, detail: Float): Int {
+    private fun finish(redIn: Float, greenIn: Float, blueIn: Float, x: Int, y: Int, detail: Float): Int {
+        var r = redIn
+        var g = greenIn
+        var b = blueIn
         val lum = max(0f, r * 0.2126f + g * 0.7152f + b * 0.0722f)
-        val v = tone(lum)
-        val sat = if (snap) 1.10f else 1.025f
+        var printLight = lum
+        val sat = when {
+            snap -> 1.10f
+            !raw -> 1.025f
+            else -> {
+                val amount = CameraResponse.amount(lum)
+                printLight = CameraResponse.printLight(lum, r - g, b - g, amount)
+                val dr = amount * CameraResponse.redDelta(r - g, b - g)
+                val db = amount * CameraResponse.blueDelta(r - g, b - g)
+                val dg = -.2126f * dr - .0722f * db
+                r += dr + dg
+                g += dg
+                b += db + dg
+                1f
+            }
+        }
+        val v = tone(printLight)
         // Project toward the neutral axis at constant hue, retaining extended
         // and negative scene channels until the output gamut is known.
         val cap = min(v / max(0.00001f, lum - minOf(r, g, b)),
@@ -186,6 +203,11 @@ internal class Film(
             red = 0.0028f + 0.994f * red + 0.032f * v * (1 - v)
             green = 0.0048f + 0.975f * green + 0.016f * v * (1 - v)
             blue = 0.0064f + 0.912f * blue + 0.018f * (1 - v) * v
+            if (veil > 0f) {
+                red = SnapPrint.paper(red, veil)
+                green = SnapPrint.paper(green, veil)
+                blue = SnapPrint.paper(blue, veil)
+            }
             val amplitude = (if (raw) 4.8f else 3.5f) * (1 - v * v) / (1 + 28 * detail)
             val bits = hash(x + x0, y + y0)
             val cloud = hash((x + x0) / 2, (y + y0) / 2)
@@ -202,14 +224,18 @@ internal class Film(
         val h = frame.height
         val rows = Array(if (snap) 5 else 1) { FloatArray(w * 3) }
         val out = IntArray(w)
+        val scatter = if (measuredSnap) RedScatter(w, h) else null
+        val returned = if (measuredSnap) FloatArray(w) else null
         fun line(y: Int) = rows[y.coerceIn(0, h - 1) % rows.size]
         var next = 0
         for (y in 0 until h) {
             val last = min(h - 1, if (snap) y + 2 else y)
             while (next <= last) {
                 read(next, line(next))
+                scatter?.load(next, line(next), multiplier)
                 next++
             }
+            if (returned != null) scatter!!.fill(y, returned)
             val row = line(y)
             val up = line(y - 1)
             val down = line(y + 1)
@@ -236,7 +262,7 @@ internal class Film(
                     if (raw) {
                         val dx = x - (w - 1) * 0.5f
                         val radius2 = (dx * dx + dy * dy) * radialScale
-                        scale *= 1f - 0.23f * radius2
+                        scale *= if (measuredSnap) SnapPrint.transmission(radius2) else 1f - 0.23f * radius2
                         // Unit-sum short-range diffusion, stronger at the gate edge.
                         val near = 0.09f + 0.37f * radius2
                         val far = 0.018f + 0.075f * radius2
@@ -255,7 +281,12 @@ internal class Film(
                         }
                     }
                 }
-                out[x] = finish(r * scale, g * scale, b * scale, x, y, detail)
+                val red = if (returned != null) {
+                    // The donor threshold uses exposure, not display-space RGB.
+                    val delta = returned[x] - SnapPrint.donor(row[i] * multiplier)
+                    r * scale + delta * (scale / multiplier)
+                } else r * scale
+                out[x] = finish(red, g * scale, b * scale, x, y, detail)
             }
             emit(y, out)
         }

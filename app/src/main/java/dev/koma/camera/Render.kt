@@ -18,7 +18,8 @@ object Render {
     }
 
     private class Result(
-        val image: Bitmap, val raw: Boolean, val diagnostic: String? = null, val tags: DngExposure? = null
+        val image: Bitmap, val raw: Boolean, val light: ShotLight?,
+        val diagnostic: String? = null, val tags: DngExposure? = null
     )
 
     fun preview(source: Source, recipe: Recipe): Bitmap = render(source, recipe, true).image
@@ -39,7 +40,7 @@ object Render {
         copyExif(original, output, width, height, recipe, rendered.tags)
         // The archive, not the renderer, determines whether the original is retained.
         val warning = rendered.diagnostic?.let { "$JPEG_FALLBACK（$it）" }
-        return Development(rendered.raw, warning)
+        return Development(rendered.raw, warning, rendered.light)
     }
 
     private fun render(source: Source, recipe: Recipe, preview: Boolean): Result {
@@ -57,7 +58,7 @@ object Render {
                     val camera = CameraLight.measure(bayer, frame.area, measured, dng.exposure)
                     val film = Film(frame, measured, true, seed(source.dng), dng.exposure, camera)
                     val resize = ResizeRows(frame, proxy, if (proxy) bayer::preview else bayer::read)
-                    return Result(draw(frame, dng.orientation, film, resize::row), true, tags = tags)
+                    return Result(draw(frame, dng.orientation, film, resize::row), true, measured.light, tags = tags)
                 }
             } catch (e: Exception) {
                 // No file paths, capture metadata or exception messages in diagnostics.
@@ -99,7 +100,8 @@ object Render {
         }
         try {
             check(bitmap.width == frame.width && bitmap.height == frame.height) { "写真の向きを確認できません" }
-            val film = Film(frame, meteredRecipe(recipe, source, null), false, seed(file))
+            val measured = meteredRecipe(recipe, source, null)
+            val film = Film(frame, measured, false, seed(file))
             val pixels = IntArray(frame.width)
             val result = draw(frame, 1, film) { y, line ->
                 bitmap.getPixels(pixels, 0, frame.width, 0, y, frame.width, 1)
@@ -110,7 +112,10 @@ object Render {
                     line[p++] = decodeSrgb[argb and 255]
                 }
             }
-            return Result(result, false, diagnostic)
+            // A vendor JPEG can carry a different ISO than the RAW sensor.
+            // Its tone compensation is local to this rendering. Do not let it
+            // replace the capture readings used by a later RAW edit.
+            return Result(result, false, recipe.light, diagnostic)
         } finally {
             bitmap.recycle()
         }
@@ -119,7 +124,9 @@ object Render {
     // Camera2 reports sensor ISO, which may differ from the companion JPEG's ISO.
     // Older captures and imported DNGs can carry metadata in IFD0 or in ExifIFD.
     private fun meteredRecipe(recipe: Recipe, source: Source, tags: DngExposure?): Recipe {
-        if (recipe.look != Look.SNAP || (tags == null && recipe.imported)) return recipe
+        // Preserve the resolved still readings for later edits and field checks.
+        // Camera uses only the actual compensation, even if EXIF supplied other fields.
+        if (tags == null && (recipe.imported || recipe.look != Look.SNAP)) return recipe
         val shot = recipe.light
         if (shot?.fired != null && shot.iso != null && shot.seconds != null && shot.aperture != null &&
             tags != null) return recipe

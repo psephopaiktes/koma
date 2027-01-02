@@ -31,7 +31,8 @@ internal data class SaveRecord(
     val phase: SavePhase = SavePhase.QUEUED,
     val uri: String? = null,
     val usedRaw: Boolean = false,
-    val warning: String? = null
+    val warning: String? = null,
+    val rendererRevision: Int? = null
 ) {
     fun source(dir: File) = Source(jpeg?.let { File(dir, it) }, dng?.let { File(dir, it) })
 
@@ -69,6 +70,7 @@ internal data class SaveRecord(
             jpeg?.let { setProperty("jpeg", it) }
             dng?.let { setProperty("dng", it) }
             warning?.let { setProperty("warning", it) }
+            rendererRevision?.let { setProperty("rendererRevision", it.toString()) }
         }
         val temp = File(dir, "record.tmp")
         FileOutputStream(temp).use {
@@ -131,7 +133,8 @@ internal data class SaveRecord(
             )
             return SaveRecord(
                 recipe, p.getProperty("jpeg"), p.getProperty("dng"), SavePhase.valueOf(get("phase")),
-                p.getProperty("uri"), get("usedRaw").toBooleanStrict(), p.getProperty("warning")
+                p.getProperty("uri"), get("usedRaw").toBooleanStrict(), p.getProperty("warning"),
+                p.getProperty("rendererRevision")?.toIntOrNull()?.takeIf { it > 0 }
             )
         }
     }

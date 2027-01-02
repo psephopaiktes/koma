@@ -275,7 +275,11 @@ object Library {
                     }
                     verifyJpeg(temp, job.recipe)
                     RandomAccessFile(temp, "rw").use { it.fd.sync() }
-                    checkpoint(job.copy(usedRaw = result.usedRaw, warning = result.warning))
+                    checkpoint(job.copy(
+                        recipe = job.recipe.copy(light = result.light ?: job.recipe.light),
+                        usedRaw = result.usedRaw, warning = result.warning,
+                        rendererRevision = RENDERER_REVISION
+                    ))
                     check(temp.renameTo(output)) { STORAGE }
                 } else verifyJpeg(output, job.recipe)
                 val uri = target?.uri ?: insert(c, dir.name)
@@ -320,6 +324,22 @@ object Library {
                 it.getString(1) == "KOMA_${shot.id}.jpg" && it.getString(2) == PATH &&
                 it.getString(3) == "image/jpeg" && it.getInt(4) == 0 && it.getInt(5) == 0) uri else null
         }
+    }
+
+    /** Verify the selected private archive without holding a lock during provider I/O. */
+    internal fun bundleOriginal(c: Context, shot: Shot): File = synchronized(deletionLock) {
+        val root = archive(c)
+        val dir = File(root, shot.id)
+        check(shot.dir == dir && dir.canonicalFile == File(root.canonicalFile, shot.id))
+        check(!File(edits(c), shot.id).armed())
+        val record = SaveRecord.read(dir)
+        check(record == shot.record && record.phase == SavePhase.DONE && record.recipe.keepRaw)
+        val name = checkNotNull(record.dng)
+        check(name == "capture.dng" || name == "input")
+        val file = File(dir, name)
+        check(file == shot.raw && file.canonicalFile == File(dir.canonicalFile, name))
+        check(file.isFile && shot.rawBytes in 1..MAX_INPUT && file.length() == shot.rawBytes)
+        file
     }
 
     // MediaStore can advance GENERATION_MODIFIED during a delayed scan even
@@ -392,7 +412,8 @@ object Library {
                 verifyJpeg(output, recipe)
                 val next = shot.record.copy(
                     recipe = recipe.copy(keepRaw = shot.record.recipe.keepRaw,
-                        light = recipe.light ?: shot.record.recipe.light),
+                        light = result.light ?: recipe.light ?: shot.record.recipe.light),
+                    rendererRevision = RENDERER_REVISION,
                     usedRaw = result.usedRaw, warning = result.warning
                 )
                 check(SaveRecord.read(shot.dir) == shot.record &&

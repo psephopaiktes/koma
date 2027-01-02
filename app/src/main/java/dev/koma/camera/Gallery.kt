@@ -25,6 +25,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -144,6 +145,28 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
     }
     val saveFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
         writeTo(it, true)
+    }
+
+    // Deliberately independent of ordinary RAW export. Never restore a stale request.
+    var fieldBundle by remember { mutableStateOf<FieldBundle?>(null) }
+    val saveBundle = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val request = fieldBundle
+        fieldBundle = null
+        if (uri != null && request == null) message("選択が失われました。写真を選び直してください")
+        if (uri != null && request != null) {
+            val failed = "ZIPを保存できませんでした。未完成のファイルが残った場合は削除してください"
+            task("確認用ZIPを保存しています", failed) {
+                try {
+                    withContext(Dispatchers.IO) { request.save(c, uri) { ensureActive() } }
+                    selected = emptySet()
+                    message("確認用ZIPを保存しました")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    message(failed)
+                }
+            }
+        }
     }
 
     fun share(items: List<Shot>, raw: Boolean) {
@@ -334,6 +357,16 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
             runCatching {
                 if (destination.size == 1) saveFile.launch(destination.first().rawName) else saveFolder.launch(null)
             }.onFailure { destination = emptyList(); message("保存先を開けません") }
+        }, onBundle = {
+            val picked = export.toList()
+            export = emptyList()
+            if (fieldBundle == null && FieldBundle.eligible(picked)) {
+                task("写真を確認しています", "写真が変更されました。選び直してください") {
+                    fieldBundle = withContext(Dispatchers.IO) { FieldBundle.prepare(c, picked) }
+                    runCatching { saveBundle.launch("KOMA-check.zip") }
+                        .onFailure { fieldBundle = null; message("保存先を開けません") }
+                }
+            }
         })
     }
     deletion?.let { request ->

@@ -6,6 +6,8 @@ import kotlin.math.sqrt
 /** Map measured camera exposure to the nominal exposure of a 400-speed F10, 1/140 s camera.
  * This ratio applies to continuous light. Shutter time cannot predict a flash pulse. */
 internal class SnapExposure private constructor(val stops: Double, val flash: Boolean) {
+    val veil = if (flash) 0f else SnapPrint.paperVeil(stops)
+
     companion object {
         private const val REFERENCE = 10.0 * 10.0 * 140 * 100 / 400
 

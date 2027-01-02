@@ -32,7 +32,8 @@ class LibraryTest {
         )
         initial.persist(dir)
         assertEquals(initial, SaveRecord.read(dir))
-        val armed = initial.copy(phase = SavePhase.PUBLISHING, uri = "content://media/test/91",
+        assertNull(SaveRecord.read(dir).rendererRevision)
+        val armed = initial.copy(rendererRevision = RENDERER_REVISION, phase = SavePhase.PUBLISHING, uri = "content://media/test/91",
             usedRaw = true, warning = "撮影情報を確認してください")
         armed.persist(dir)
         File(dir, "record.tmp").writeText("partial")

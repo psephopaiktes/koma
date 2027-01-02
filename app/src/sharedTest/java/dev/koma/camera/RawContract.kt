@@ -248,6 +248,11 @@ abstract class RawContract {
             val broken = File(dir, "truncated.dng").apply { writeBytes(bytes.copyOf(2050)) }
             val fallback = Render.develop(Source(output, broken), File(dir, "fallback.jpg"), withJpeg)
             assertFalse(fallback.usedRaw)
+            val captured = ShotLight(1.67, .01, 641, false, -.3f)
+            val snapFallback = Render.develop(Source(output, broken), File(dir, "snap-fallback.jpg"),
+                withJpeg.copy(look = Look.SNAP, light = captured))
+            assertFalse(snapFallback.usedRaw)
+            assertEquals(captured, snapFallback.light)
             assertTrue(fallback.warning, fallback.warning?.startsWith("${Render.JPEG_FALLBACK}（DNG読込・") == true)
             assertArrayEquals(bytes.copyOf(2050), broken.readBytes())
             assertThrows(IllegalArgumentException::class.java) {
