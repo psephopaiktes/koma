@@ -11,7 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -226,7 +228,9 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         if (ui.state.ready) FinderOverlay(ui, active)
         if (!activity.permitted || ui.state.error != null) {
             val denied = !activity.permitted
-            Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.Center).safeDrawingPadding()
+                .verticalScroll(rememberScrollState()).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("KOMA", letterSpacing = 5.sp, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(16.dp))
                 Text(if (denied) "撮影にはカメラの許可が必要です" else ui.state.error.orEmpty())
@@ -239,6 +243,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
                         Uri.parse("package:" + activity.packageName)))
                 }) { Text(if (denied) "カメラを許可する" else "再接続") }
                 TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
+                AboutKomaEntry(compact = true)
             }
         } else {
             if (preparing && showProgress) CircularProgressIndicator(Modifier.align(Alignment.Center))

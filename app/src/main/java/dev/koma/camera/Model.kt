@@ -52,7 +52,7 @@ data class CameraState(
 
 data class Source(val jpeg: File?, val dng: File?)
 // Independent of the APK that might export this photo later.
-internal const val RENDERER_REVISION = 10
+internal const val RENDERER_REVISION = 11
 
 data class Development(
     val usedRaw: Boolean, val warning: String? = null, val light: ShotLight? = null

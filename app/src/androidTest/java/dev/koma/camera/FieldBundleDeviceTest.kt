@@ -81,7 +81,10 @@ class FieldBundleDeviceTest {
                 assertTrue(a.getBoolean("hasJpeg"))
                 assertEquals("SNAP", a.getString("look"))
                 assertTrue(a.has("compensation") && a.isNull("compensation"))
-                assertEquals(10, a.getInt("lastKomaRenderer"))
+                assertEquals(RENDERER_REVISION, a.getInt("lastKomaRenderer"))
+                @Suppress("DEPRECATION")
+                val appVersion = c.packageManager.getPackageInfo(c.packageName, 0).longVersionCode
+                assertEquals(appVersion, manifest.getLong("exporter"))
                 assertFalse(shots.getJSONObject(1).getBoolean("hasJpeg"))
                 assertArrayEquals(full, checkNotNull(resolver.openInputStream(uri)).use { it.readBytes() })
             }

@@ -413,6 +413,8 @@ internal fun SettingsContent(ui: FinderUi) {
         TextButton(onClick = { ui.settings = false; ui.model.gallery = true }) {
             Text("最近の撮影・写真の取り込み")
         }
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        AboutKomaEntry()
         Spacer(Modifier.height(20.dp))
     }
 }

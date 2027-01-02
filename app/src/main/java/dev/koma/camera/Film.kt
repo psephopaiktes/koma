@@ -140,6 +140,11 @@ internal class Film(
     private val y0 = (gateH - frame.height) / 2
     private val radialScale = 4f / (gateW * gateW + gateH * gateH)
 
+    // Scan all RAW Snap sources, including older DNGs without flash metadata.
+    // Meter-dependent optical effects and exposure keep their separate guard.
+    private val negative = if (snap && raw) SnapGrain(seed, max(gateW, gateH)) else null
+    private val channels = FloatArray(3)
+
     // Camera: highlight shoulder on scene luminance. Snap: negative + print
     // toe and shoulder. Display sources already have a shoulder; avoid applying it twice.
     internal fun tone(x: Float): Float {
@@ -153,13 +158,6 @@ internal class Film(
         else v + v * (1f - v) * (v - 0.25f) * 0.17f
     }
 
-    private fun hash(x: Int, y: Int): Int {
-        var v = seed xor (x * -1640531527) xor (y * 0x6d2b79f5)
-        v = (v xor (v ushr 16)) * 0x7feb352d
-        v = (v xor (v ushr 15)) * -2073254261
-        return v xor (v ushr 16)
-    }
-
     private fun finish(redIn: Float, greenIn: Float, blueIn: Float, x: Int, y: Int, detail: Float): Int {
         var r = redIn
         var g = greenIn
@@ -167,6 +165,13 @@ internal class Film(
         val lum = max(0f, r * 0.2126f + g * 0.7152f + b * 0.0722f)
         var printLight = lum
         val sat = when {
+            negative != null -> {
+                SnapNegative.color(r, g, b, lum, channels)
+                r = channels[0]
+                g = channels[1]
+                b = channels[2]
+                1f
+            }
             snap -> 1.10f
             !raw -> 1.025f
             else -> {
@@ -189,7 +194,7 @@ internal class Film(
         val target = sat * v / max(lum, 0.00001f)
         // Roll bright colors toward the display gamut boundary instead of
         // pinning a channel to its maximum over an entire patch of sky.
-        val color = if (!snap && raw && cap > 0f && target > .75f * cap) {
+        val color = if (raw && cap > 0f && target > .75f * cap) {
             cap * (1f - .25f / (1f + 4f * (target / cap - .75f)))
         } else min(cap, target)
         var red = v + (r - lum) * color
@@ -198,8 +203,13 @@ internal class Film(
         var grain = 0f
         var tint = 0f
         if (snap) {
-            // Slightly cool low densities, warm paper white. Grain amount falls
-            // off in bright areas and where fine variation is already present.
+            if (negative != null) {
+                negative.apply(x + x0, y + y0, detail, red, green, blue, channels)
+                red = channels[0]
+                green = channels[1]
+                blue = channels[2]
+            }
+            // The existing paper white and shadow floor follow film grain.
             red = 0.0028f + 0.994f * red + 0.032f * v * (1 - v)
             green = 0.0048f + 0.975f * green + 0.016f * v * (1 - v)
             blue = 0.0064f + 0.912f * blue + 0.018f * (1 - v) * v
@@ -208,9 +218,12 @@ internal class Film(
                 green = SnapPrint.paper(green, veil)
                 blue = SnapPrint.paper(blue, veil)
             }
-            val amplitude = (if (raw) 4.8f else 3.5f) * (1 - v * v) / (1 + 28 * detail)
-            val bits = hash(x + x0, y + y0)
-            val cloud = hash((x + x0) / 2, (y + y0) / 2)
+        }
+        if (snap && !raw) {
+            // Standard images have already been developed. Keep the JPEG path.
+            val amplitude = 3.5f * (1 - v * v) / (1 + 28 * detail)
+            val bits = grainHash(seed, x + x0, y + y0)
+            val cloud = grainHash(seed, (x + x0) / 2, (y + y0) / 2)
             grain = ((bits and 255) + ((bits ushr 8) and 255) - 255 +
                 ((cloud and 255) - 127.5f) * 0.48f) * (amplitude / 110f)
             tint = ((bits ushr 24) - 127.5f) * (amplitude / 430f)
