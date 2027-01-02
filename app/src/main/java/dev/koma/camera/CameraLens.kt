@@ -65,8 +65,7 @@ internal class CameraLens(
     private val diagonal = physicalSize?.let { hypot(it.width, it.height) } ?: 0f
     // 35 mm equivalent inferred from the diagonal, not a claim about a particular handset.
     private val equivalent = focalLengths.filter { it > 0 && diagonal > 0 }
-        .map { 43.2666f * it / diagonal }.filter { it.isFinite() }.minByOrNull { abs(23 - it) }
-    override val lens = Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", equivalent?.roundToInt() ?: 23)
+        .map { fullFrameDiagonal * it / diagonal }.filter { it.isFinite() }.minByOrNull { abs(23 - it) }
 
     // Prefer a binned, full-angle frame for single-shot capture. Some phones
     // advertise a 200 MP stream that exceeds both the renderer and session budget.
@@ -77,7 +76,8 @@ internal class CameraLens(
         return full.filter { it.area() <= budget }.maxByOrNull { it.area() }
             ?: full.minByOrNull { it.area() }
     }
-    private val activeAspect = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE]?.let {
+    private val activeArray = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE]
+    private val activeAspect = activeArray?.let {
         it.width().toFloat() / it.height()
     } ?: 4f / 3
     val jpeg = requireNotNull(chooseSize(ImageFormat.JPEG, 16_500_000))
@@ -105,7 +105,17 @@ internal class CameraLens(
 
     override val supportsRaw get() = raw != null
 
-    val active = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: Rect(0, 0, jpeg.width, jpeg.height)
+    val active = activeArray ?: Rect(0, 0, jpeg.width, jpeg.height)
+    override val lens = run {
+        val mm = equivalent?.roundToInt() ?: 23
+        // A scaled JPEG size alone cannot tell us how much of the sensor was used.
+        val base = runCatching {
+            val pixels = info[C.SENSOR_INFO_PIXEL_ARRAY_SIZE] ?: return@runCatching null
+            if (activeArray == null || equivalent == null) return@runCatching null
+            snapBaseMm(equivalent, pixels.width, pixels.height, active.width(), active.height(), jpeg.aspect())
+        }.getOrNull()
+        Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", mm, base ?: mm.toFloat())
+    }
     private val parentArea = parent[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: active
     private fun remap(area: Rect, from: Rect, to: Rect): Rect {
         if (from == to) return area

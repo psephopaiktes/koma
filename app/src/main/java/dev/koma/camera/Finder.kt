@@ -68,7 +68,7 @@ internal class FinderUi(val model: ShootModel) {
             if (!canChangeFlash) return
             if (snap) model.snapFlash = value else model.cameraFlash = value
         }
-    val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
+    val crop get() = if (snap) snapCrop(state.lens?.snapBaseMm ?: 23f, state.maxZoom)
         else 1f
     val retainOriginal get() = model.keepRaw && state.ready && state.raw
 

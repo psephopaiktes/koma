@@ -3,18 +3,23 @@ package dev.koma.camera
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-// Keep the three-row reconstruction halo even when the user crops tightly.
+// A three-site demosaic halo plus two sites for same-color neighbors.
 // Mirror with an even displacement so the reflected photosite has the same CFA.
-internal class DngBayer(private val data: Dng, private val area: Area) {
+internal class DngBayer(private val data: Dng, private val area: Area, denoise: Boolean = false) {
+    private val noise = if (denoise) SensorNoise.from(data.noise, data.color.balance) else null
+    private val radius = if (noise != null) 5 else 3
     private val active = data.active
-    private val left = maxOf(active.x, area.x - 3)
-    private val right = minOf(active.x + active.width, area.x + area.width + 3)
+    private val left = maxOf(active.x, area.x - radius)
+    private val right = minOf(active.x + active.width, area.x + area.width + radius)
     private val n = right - left
     private val bytes = ByteArray(n * 2)
-    private val mosaic = Array(7) { FloatArray(n) }
-    private val green = Array(3) { FloatArray(n) }
-    private val mosaicY = IntArray(7) { -1 }
-    private val greenY = IntArray(3) { -1 }
+    private val mosaic = Array(2 * radius + 1) { FloatArray(n) }
+    private val green = Array(mosaic.size - 4) { FloatArray(n) }
+    private val mosaicY = IntArray(mosaic.size) { -1 }
+    private val greenY = IntArray(green.size) { -1 }
+    private val variances = noise?.let { Array(mosaic.size) { FloatArray(n) } }
+    private val filtered = noise?.let { Array(3) { FloatArray(n) } }
+    private val filteredY = IntArray(3) { -1 }
     private val cfa = data.cfa
     private val scale = FloatArray(4) {
         data.color.balance[cfa[it]] / (data.white - data.black[it])
@@ -38,13 +43,15 @@ internal class DngBayer(private val data: Dng, private val area: Area) {
         val b = data.line(key, left, bytes)
         val phase = phase(key)
         val lut = data.linear
+        val variance = variances?.get(slot)
         for (x in 0 until n) {
             val k = phase xor (x and 1)
             val code = b.short.toInt() and 65535
             val value = if (lut != null) lut[minOf(code, lut.lastIndex)] else code
             row[x] = (value - data.black[k]) * scale[k]
+            if (noise != null && variance != null) variance[x] = noise.variance(cfa[k], row[x])
         }
-        for (map in data.maps) map.correct(row, key, left, active)
+        for (map in data.maps) map.correct(row, key, left, active, variance)
         mosaicY[slot] = key
         return row
     }
@@ -84,15 +91,44 @@ internal class DngBayer(private val data: Dng, private val area: Area) {
         return dst
     }
 
+    // Process R-G and B-G on their native lattice, before chroma interpolation.
+    // Do not feed filtered samples into the green reconstruction or exposure meter.
+    private fun colorLine(y: Int): FloatArray {
+        val lines = filtered ?: return load(y)
+        val key = reflect(y)
+        val slot = key % lines.size
+        val dst = lines[slot]
+        if (filteredY[slot] == key) return dst
+        val g = greenLine(key)
+        val gn = greenLine(key - 2)
+        val gs = greenLine(key + 2)
+        val row = load(key)
+        val north = load(key - 2)
+        val south = load(key + 2)
+        val variance = requireNotNull(variances)[key % mosaic.size]
+        val start = if (cfa[phase(key)] == 1) 1 else 0
+        for (x in start until n step 2) {
+            val l = abs(x - 2)
+            val r = if (x + 2 >= n) 2 * n - x - 4 else x + 2
+            // Approximate the green guide variance with a two-site average.
+            val vg = .5f * (variance[if (x == 0) 1 else x - 1] +
+                variance[if (x == n - 1) x - 1 else x + 1])
+            dst[x] = SensorNoise.smooth(row[x], g[x], variance[x], vg,
+                row[l], g[l], row[r], g[r], north[x], gn[x], south[x], gs[x])
+        }
+        filteredY[slot] = key
+        return dst
+    }
+
     /** Sequential scene-linear rows in camera-native orientation, interleaved RGB. */
     fun read(row: Int, out: FloatArray) {
         val y = row + area.y
         val ag = greenLine(y - 1)
         val mg = greenLine(y)
         val bg = greenLine(y + 1)
-        val a = load(y - 1)
-        val m = load(y)
-        val b = load(y + 1)
+        val a = colorLine(y - 1)
+        val m = colorLine(y)
+        val b = colorLine(y + 1)
         val phase = phase(y)
         var p = 0
         for (x in area.x - left until area.x - left + area.width) {

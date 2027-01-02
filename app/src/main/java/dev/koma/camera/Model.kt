@@ -32,7 +32,8 @@ data class Recipe(
     val light: ShotLight? = null
 )
 
-data class Lens(val id: String, val mm: Int)
+// Keep the button label independent of the unrounded 3:2 field used for Snap.
+data class Lens(val id: String, val mm: Int, val snapBaseMm: Float = mm.toFloat())
 data class CameraState(
     val lenses: List<Lens> = emptyList(),
     val lens: Lens? = null,

@@ -18,7 +18,8 @@ class DngTest {
         unknownRequired: Boolean = false,
         forward: Boolean = true,
         opcodes: ByteArray? = null,
-        scaledNeutral: Boolean = false
+        scaledNeutral: Boolean = false,
+        noise: Boolean = false
     ): ByteArray {
         val bytes = ByteArray(1024 + 16 * 14 * 2)
         val b = ByteBuffer.wrap(bytes).order(order)
@@ -68,6 +69,7 @@ class DngTest {
         else floats(50728, 0.5f, 1f, 0.25f)
         tag(50829, 4, 1, 1, 13, 15)
         if (forward) floats(50964, 0.436f, 0.385f, 0.143f, 0.222f, 0.717f, 0.061f, 0.014f, 0.097f, 0.714f)
+        if (noise) floats(51041, .0003f, .000001f, .0002f, .000001f, .0004f, .000001f)
         if (unknownRequired) tag(51009, 7, 0,0,0,1, 0,0,0,100, 1,3,0,0, 0,0,0,0, 0,0,0,0)
         if (opcodes != null) tag(51009, 7, *IntArray(opcodes.size) { opcodes[it].toInt() })
         check(b.position() + 4 <= 400 && next <= 1024)
@@ -114,6 +116,52 @@ class DngTest {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Test fun chromaPassHandlesAllBayerPhasesAndOddCutsWithoutMovingTheMeter() {
+        for (cfa in listOf(intArrayOf(0,1,1,2), intArrayOf(2,1,1,0), intArrayOf(1,0,2,1), intArrayOf(1,2,0,1))) {
+            val bytes = fixture(cfa = cfa, noise = true)
+            val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            // Uniform neutral shadows with variation on R and B photosites.
+            for (y in 0 until 14) for (x in 0 until 16) {
+                val k = ((y - 1) and 1) * 2 + ((x - 1) and 1)
+                val channel = cfa[k]
+                val variation = if (channel == 1) 0 else (x * 7 + y * 3) % 9 - 4
+                b.putShort(1024 + 2 * (16 * y + x), (64 + 4 * k + intArrayOf(80,160,40)[channel] + variation).toShort())
+            }
+            parse(bytes) { dng ->
+                val original = DngBayer(dng, dng.active)
+                val filtered = DngBayer(dng, dng.active, denoise = true)
+                val area = Area(4, 4, 7, 5)
+                val cut = DngBayer(dng, area, denoise = true)
+                val before = FloatArray(dng.active.width * 3)
+                val after = FloatArray(before.size)
+                val row = FloatArray(area.width * 3)
+                original.preview(1, before)
+                filtered.preview(1, after)
+                assertArrayEquals(before, after, 0f)
+                fun chroma(v: FloatArray): Double = v.indices.step(3).sumOf {
+                    val r = v[it] - v[it+1]
+                    val bDiff = v[it+2] - v[it+1]
+                    (r * r + bDiff * bDiff).toDouble()
+                }
+                var initial = 0.0
+                var result = 0.0
+                for (y in 0 until dng.active.height) {
+                    original.read(y, before)
+                    filtered.read(y, after)
+                    initial += chroma(before)
+                    result += chroma(after)
+                    val local = y + dng.active.y - area.y
+                    if (local in 0 until area.height) {
+                        cut.read(local, row)
+                        val start = 3 * (area.x - dng.active.x)
+                        assertArrayEquals(after.copyOfRange(start, start + row.size), row, 1e-7f)
+                    }
+                }
+                assertTrue("Chroma energy $initial -> $result", result < .75 * initial)
             }
         }
     }
@@ -221,7 +269,9 @@ class DngTest {
         val active = Area(0, 0, 4, 4)
         map.correct(row, 1, 0, active)
         assertArrayEquals(floatArrayOf(1f, 1f, 1f, 1f), row, 0.00001f)
-        map.correct(row, 2, 0, active)
+        val variance = FloatArray(4) { 1f }
+        map.correct(row, 2, 0, active, variance)
+        for (x in row.indices) assertEquals(row[x] * row[x], variance[x], 1e-6f)
         assertArrayEquals(floatArrayOf(2.375f, 1f, 2.875f, 1f), row, 0.00001f)
     }
 }

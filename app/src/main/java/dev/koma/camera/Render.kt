@@ -51,11 +51,11 @@ object Render {
                     val frame = RenderFrame(dng.crop, recipe, true, preview)
                     val tags = dng.exposureTags()
                     val measured = meteredRecipe(recipe, source, tags)
-                    val bayer = DngBayer(dng, frame.area)
-                    val camera = CameraLight.measure(bayer, frame.area, measured, dng.exposure)
-                    val film = Film(frame, measured, true, seed(source.dng), dng.exposure, camera)
                     val proxy = preview && frame.area.width / 2 >= frame.width &&
                         frame.area.height / 2 >= frame.height
+                    val bayer = DngBayer(dng, frame.area, denoise = measured.look == Look.CAMERA && !proxy)
+                    val camera = CameraLight.measure(bayer, frame.area, measured, dng.exposure)
+                    val film = Film(frame, measured, true, seed(source.dng), dng.exposure, camera)
                     val resize = ResizeRows(frame, proxy, if (proxy) bayer::preview else bayer::read)
                     return Result(draw(frame, dng.orientation, film, resize::row), true, tags = tags)
                 }

@@ -175,7 +175,7 @@ private fun ModeBar(ui: FinderUi) {
         }
         val lens = ui.state.lens
         if (ui.snap) {
-            val mm = (ui.crop * (lens?.mm ?: 23)).roundToInt()
+            val mm = (ui.crop * (lens?.snapBaseMm ?: 23f)).roundToInt()
             Box(Modifier.weight(1f).height(thickness).panel(), contentAlignment = Alignment.Center) {
                 Text(if (turn == 0f) "$mm mm 相当" else "$mm mm\n相当",
                     Modifier.quarterTurn(turn), textAlign = TextAlign.Center,

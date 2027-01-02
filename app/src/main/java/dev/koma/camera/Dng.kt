@@ -283,7 +283,7 @@ internal class GainMap(data: ByteBuffer) {
         gains = FloatArray(rows * cols) { data.float.also { require(it in 0.01f..32f) } }
     }
 
-    fun correct(row: FloatArray, y: Int, x: Int, area: Area) {
+    fun correct(row: FloatArray, y: Int, x: Int, area: Area, variance: FloatArray? = null) {
         // OpcodeList2 rectangles are relative to ActiveArea, not the sensor buffer.
         val localY = y - area.y
         val localX = x - area.x
@@ -301,7 +301,9 @@ internal class GainMap(data: ByteBuffer) {
             val fx = (u - i).toFloat()
             val upper = gains[a + i] + fx * (gains[a + j] - gains[a + i])
             val lower = gains[b + i] + fx * (gains[b + j] - gains[b + i])
-            row[p - localX] *= upper + fy * (lower - upper)
+            val gain = upper + fy * (lower - upper)
+            row[p - localX] *= gain
+            if (variance != null) variance[p - localX] *= gain * gain
             p += dx
         }
     }

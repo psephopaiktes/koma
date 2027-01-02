@@ -52,7 +52,7 @@ class DeckTest {
             }
             assertFalse(model.busy)
             val ui = freshFinder(model)
-            val primary = Lens("primary",23)
+            val primary = Lens("primary", 23, snapBaseMm = 23.94f)
             ui.state = CameraState(lenses = listOf(Lens("wide",14),primary,Lens("tele",85)),
                 lens = primary, ready = true, raw = true, flash = true)
             val previews = mutableSetOf<Int>()
@@ -114,6 +114,7 @@ class DeckTest {
             assertEquals(Flash.ON, ui.flash)
             assertTrue(ui.retainOriginal)
             val fixed = ui.recipe().crop
+            assertEquals(32f / primary.snapBaseMm, fixed, .0001f)
             ui.stepLens(1)
             assertEquals(primary, ui.state.lens)
             assertEquals(fixed, ui.recipe().crop)
