@@ -46,8 +46,6 @@ internal class FinderUi(val model: ShootModel) {
     var timer by mutableIntStateOf(0)
     var remaining by mutableIntStateOf(0)
     var exposure by mutableFloatStateOf(0f)
-    var zoom by mutableFloatStateOf(1f)
-        private set
     var ringStatus by mutableStateOf(RingStatus.UNKNOWN)
     var reverseRing by mutableStateOf(prefs.getBoolean("reverseRing", false))
     var preferred by mutableStateOf(prefs.getString("lens", null))
@@ -71,13 +69,13 @@ internal class FinderUi(val model: ShootModel) {
             if (snap) model.snapFlash = value else model.cameraFlash = value
         }
     val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
-        else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
+        else 1f
     val retainOriginal get() = model.keepRaw && state.ready && state.raw
 
-    fun zoomBy(factor: Float) {
-        if (snap || frozen || settings || model.error != null || !state.ready ||
-            !factor.isFinite() || factor <= 0f) return
-        zoom = (crop * factor).coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
+    fun stepLens(steps: Int) {
+        if (snap || frozen || settings || model.error != null || state.error != null) return
+        val next = adjacentLens(state.lenses, state.lens, steps) ?: return
+        switch(Look.CAMERA, next.id)
     }
 
     fun changeRaw(enabled: Boolean) {
@@ -117,7 +115,6 @@ internal class FinderUi(val model: ShootModel) {
         if (lens != null) preferred = lens
         model.look = look
         ratio = readRatio(look)
-        zoom = 1f
         exposure = 0f
         target = null
         prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
@@ -209,7 +206,8 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         activity.shutter = if (active && !ui.settings && ui.state.ready) ui::shoot else null
         onDispose { activity.shutter = null }
     }
-    CameraRing(activity, ui, active && activity.permitted && ui.state.ready && !ui.snap &&
+    CameraRing(activity, ui, active && activity.permitted && ui.state.lens != null &&
+        ui.state.error == null && !ui.snap &&
         !ui.frozen && !ui.settings && model.error == null)
     val horizontal = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }

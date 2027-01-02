@@ -21,7 +21,7 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class CameraRingTest {
-    @Test fun opticalRingZoomsOnlyWhileMountedAndExcludesRotaryFallback() {
+    @Test fun ringSelectsNativeLensesWhileMountedAndExcludesRotaryFallback() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use {
             val activity = it.get()
             val model = ViewModelProvider(activity)[ShootModel::class.java]
@@ -34,7 +34,8 @@ class CameraRingTest {
             model.look = Look.CAMERA
             val ui = FinderUi(model).apply {
                 reverseRing = false
-                state = CameraState(lens = Lens("primary", 23), ready = true)
+                val lenses = listOf(Lens("tele", 75), Lens("wide", 14), Lens("primary", 23))
+                state = CameraState(lenses = lenses, lens = lenses.last(), ready = true, raw = true)
             }
             val sensors = shadowOf(activity.getSystemService(Context.SENSOR_SERVICE) as SensorManager)
             // Different numeric ID so only the vendor string can identify this sensor.
@@ -56,20 +57,36 @@ class CameraRingTest {
                 sensors.sendSensorEventToListeners(event, sensor)
             }
             sample(4000f, 1L)
-            assertEquals(1f, ui.crop)
-            sample(3625f, 2L)
+            sample(3950f, 2L)
+            assertEquals("primary", ui.state.lens?.id)
             assertEquals(RingStatus.RECEIVED, ui.ringStatus)
-            assertEquals(2f, ui.recipe().crop)
+            sample(3900f, 3L)
+            assertEquals("tele", ui.state.lens?.id)
+            assertEquals("tele", ui.preferred)
+            assertFalse(ui.state.ready)
+            assertEquals(1f, ui.recipe().crop)
+            main.idleFor(Duration.ofMillis(100))
+            sample(4000f, 4L)
+            assertEquals("primary", ui.state.lens?.id)
+            sample(4100f, 5L)
+            sample(4200f, 6L)
+            assertEquals("wide", ui.state.lens?.id)
+            ui.reverseRing = true
+            sample(4300f, 7L)
+            assertEquals("primary", ui.state.lens?.id)
             view.disposeComposition()
             assertFalse(sensors.hasListener(listener))
-            sample(3250f, 3L)
-            assertEquals(2f, ui.crop)
+            sample(4400f, 8L)
+            assertEquals("primary", ui.state.lens?.id)
 
             sensors.removeSensor(sensor)
+            ui.state = ui.state.copy(ready = true)
+            ui.reverseRing = false
             val fallback = mount()
             assertEquals(RingStatus.ABSENT, ui.ringStatus)
             checkNotNull(activity.rotaryZoom)(1f)
-            assertTrue(ui.crop > 2f)
+            assertEquals("tele", ui.state.lens?.id)
+            assertEquals(1f, ui.recipe().crop)
             var shots = 0
             activity.shutter = { shots++ }
             val volume = KeyEvent.KEYCODE_VOLUME_UP

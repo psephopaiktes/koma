@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
@@ -83,8 +84,12 @@ private fun GridWithImportMenu(
         val grid = Modifier.fillMaxSize()
         Column(if (expanded) grid.clearAndSetSemantics {} else grid, content = content)
         if (selecting) return@Box
+        // The gallery stays dark. Its import controls follow the device palette,
+        // independently of the current camera look.
+        val context = LocalContext.current
+        val scheme = remember(context, LocalConfiguration.current) { dynamicDarkColorScheme(context) }
         if (expanded) {
-            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .32f))
+            Box(Modifier.matchParentSize().background(scheme.scrim.copy(alpha = .32f))
                 .clearAndSetSemantics {}
                 .clickable(remember { MutableInteractionSource() }, indication = null) { expanded = false })
         }
@@ -94,7 +99,7 @@ private fun GridWithImportMenu(
                 Column(Modifier.padding(bottom = 12.dp), horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xffeaddff), contentColor = Color(0xff4f378a))
+                        containerColor = scheme.primaryContainer, contentColor = scheme.onPrimaryContainer)
                     Button(onClick = { expanded = false; onFiles() }, enabled = expanded,
                         colors = colors, shape = CircleShape, modifier = Modifier.heightIn(min = 50.dp)) {
                         Text("ファイル")
@@ -108,7 +113,7 @@ private fun GridWithImportMenu(
             val size by animateDpAsState(if (expanded) 48.dp else 56.dp, label = "ImportFabSize")
             FloatingActionButton(onClick = { expanded = !expanded }, modifier = Modifier.size(size),
                 shape = if (expanded) CircleShape else RoundedCornerShape(16.dp),
-                containerColor = Color(0xff6750a4), contentColor = Color.White) {
+                containerColor = scheme.primary, contentColor = scheme.onPrimary) {
                 if (expanded) Icon(Icons.Default.Close, "取り込みメニューを閉じる")
                 else Icon(Icons.Default.Add, "写真を取り込む")
             }

@@ -53,7 +53,7 @@ class KomaCamera(
         }
     }
     private class Selection(val id: String?)
-    private var selected = Selection(null)
+    @Volatile private var selected = Selection(null)
     private var lastRotation = -1
 
     private var texture: SurfaceTexture? = null
@@ -66,7 +66,6 @@ class KomaCamera(
     private var stopping = false
     private var switching = false
     private var requested = selected
-    private val rejectedZoom = mutableSetOf<CameraLens>()
     private var opening = 0
 
     fun start(lensId: String?) {
@@ -88,6 +87,7 @@ class KomaCamera(
         val degrees = rotation()
         lastRotation = degrees
         worker.post {
+            if (selection !== selected) return@post
             display = degrees
             texture = surface
             requested = selection
@@ -174,10 +174,11 @@ class KomaCamera(
     // supplies sensor pixels and a matching JPEG, even for temporary RAW.
     fun capture(dir: File, exposure: Float, done: (Result<Source>) -> Unit) {
         val degrees = captureDegrees ?: rotation()
+        val selection = selected
         val failure = { done(Result.failure(IllegalStateException("カメラの準備ができていません"))) }
         if (closed || !worker.post {
             val active = current
-            if (!state.ready || active == null || active.shot != null || switching) {
+            if (selection !== requested || !state.ready || active == null || active.shot != null || switching) {
                 main.post { failure() }
             } else active.capture(dir, exposure, degrees, done)
         }) failure()
@@ -206,28 +207,22 @@ class KomaCamera(
         if (lenses.isEmpty()) {
             lenses = runCatching { CameraLens.enumerate(manager) }.getOrDefault(emptyList())
         }
-        val target = choices.firstOrNull { it.lens.id == requested.id }
-            ?: choices.minByOrNull { abs(it.lens.mm - 23) }
-        if (target == null) {
+        val route = choices.nativeRoute(requested.id)
+        if (route == null) {
             current?.dispose()
             update(CameraState(error = "背面カメラを利用できません。写真を選んで取り込めます"))
             return
         }
-        // Select the actual sensor for development, regardless of archival preferences.
-        val route = if (target.raw != null) CameraRoute(target, withRaw = true) else jpegRoute(target)
         if (current?.select(route) == true) return
         current?.dispose()
         attempt(route)
     }
 
-    private fun jpegRoute(target: CameraLens) =
-        if (target in rejectedZoom) CameraRoute(target) else target.jpegRoute(lenses)
-
     private fun quitWhenIdle() {
         if (stopping && opening == 0 && current == null) thread.quitSafely()
     }
 
-    private fun attempt(route: CameraRoute, retry: Int = 0) {
+    private fun attempt(route: CameraRoute<CameraLens>, retry: Int = 0) {
         update(CameraState(lenses = choices.map { it.lens }, lens = route.target.lens))
         val next = Session(route, retry)
         current = next
@@ -238,10 +233,10 @@ class KomaCamera(
     private data class Subject(val bounds: Rect, val id: Int)
 
     private inner class Session(
-        private var route: CameraRoute,
+        private val route: CameraRoute<CameraLens>,
         private val retry: Int
     ) {
-        val lens = route.stream
+        val lens = route.target
         private val surfaceTexture = requireNotNull(texture)
         private var camera: CameraDevice? = null
         var session: CameraCaptureSession? = null
@@ -250,7 +245,6 @@ class KomaCamera(
         private var raw: ImageReader? = null
         private var frame = Framing(lens, controls, display)
         private val openTimeout = Runnable { fail() }
-        private var zoomRatio = route.zoom
         var shot: CameraShot? = null
         var manual: Rect? = null
         var wantLock = false
@@ -264,27 +258,10 @@ class KomaCamera(
         private var precapture: Runnable? = null
         private var waiting = 0
 
-        /** Keep the device, preview and readers when only the requested field of view changes. */
-        fun select(next: CameraRoute): Boolean {
-            if (surfaceTexture !== texture || next.stream !== lens) return false
-            // An existing reader may sit idle at a JPEG-only angle. The reverse
-            // transition needs a reader already connected to this same sensor.
-            if (next.withRaw && !route.withRaw && raw == null) return false
-            if (next == route) {
-                transform()
-                update(state, force = true)
-                return true
-            }
-            route = next
-            zoomRatio = next.zoom ?: 1f
-            update(CameraState(lenses = state.lenses, lens = next.target.lens))
-            if (session != null) {
-                worker.removeCallbacks(openTimeout)
-                worker.postDelayed(openTimeout, 2_000L)
-            }
+        fun select(next: CameraRoute<CameraLens>): Boolean {
+            if (surfaceTexture !== texture || next != route) return false
             transform()
-            // A new request epoch excludes late preview frames from the old angle.
-            resetFocus()
+            update(state, force = true)
             return true
         }
 
@@ -293,15 +270,12 @@ class KomaCamera(
             shot?.finish()
             if (current !== this) return
             dispose()
+            val fallback = route.jpegFallback()
             when {
                 busy && retry < 2 -> attempt(route, retry + 1)
-                route.withRaw && !busy -> attempt(jpegRoute(route.target))
-                zoomRatio != null && !busy -> {
-                    rejectedZoom.add(route.target)
-                    attempt(CameraRoute(route.target))
-                }
+                !busy && fallback != null -> attempt(fallback)
                 else -> {
-                    lenses = lenses.filterNot { it === route.target }
+                    if (!busy) lenses = lenses.filterNot { it === route.target }
                     if (lenses.isEmpty() || busy) {
                         update(CameraState(error = if (busy) "ほかのアプリがカメラを使用中です"
                             else "カメラを開けません。写真を選んで取り込めます"))
@@ -399,8 +373,9 @@ class KomaCamera(
             frame = Framing(lens, controls, display)
             lastTag = -1
             val snapshot = frame
+            val selection = requested
             main.post {
-                if (!closed && view.width > 0 && view.height > 0) {
+                if (!closed && selected === selection && view.width > 0 && view.height > 0) {
                     view.setTransform(snapshot.transform(view.width, view.height))
                     (view.parent as? PreviewPane)?.invalidate()
                 }
@@ -419,9 +394,6 @@ class KomaCamera(
                 if (id != null && key in lens.physicalKeys) setPhysicalCameraKey(key, value, id)
             }
             put(R.CONTROL_MODE, R.CONTROL_MODE_AUTO)
-            // Camera2 defines AF/AE regions and faces in post-zoom coordinates.
-            // Use the stream's full active array and apply the ratio exactly once.
-            zoomRatio?.let { set(R.CONTROL_ZOOM_RATIO, it) }
             put(R.SCALER_ROTATE_AND_CROP, R.SCALER_ROTATE_AND_CROP_NONE)
             put(R.CONTROL_VIDEO_STABILIZATION_MODE, R.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             put(R.CONTROL_AE_MODE, when (if (lens.flash) flash else Flash.OFF) {
@@ -533,7 +505,6 @@ class KomaCamera(
             ) {
                 if (current !== this@Session || request.tag != epoch) return
                 if (!state.ready) {
-                    zoomRatio?.let { if (!zoomApplied(it, result[T.CONTROL_ZOOM_RATIO])) return }
                     worker.removeCallbacks(openTimeout)
                     update(state.copy(ready = true, raw = route.withRaw && raw != null, flash = lens.flash,
                         evMin = lens.evMin, evMax = lens.evMax))
@@ -614,7 +585,6 @@ class KomaCamera(
             val flash = if (lens.flash) controls.flash else Flash.OFF
             val rotation = (lens.orientation - degrees + 360) % 360
             val output = requireNotNull(jpeg).surface
-            // Never pair a logical zoom JPEG with RAW from a different field of view.
             val dng = if (route.withRaw) requireNotNull(raw).surface else null
             val pending = CameraShot(worker, lens, dir, rotation, output, dng) { outcome ->
                 shot = null

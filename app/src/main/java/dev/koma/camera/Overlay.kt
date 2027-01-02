@@ -92,6 +92,7 @@ private fun Modifier.metering(ui: FinderUi): Modifier = semantics {
         }
         if (!frame.contains(first.position.x, first.position.y)) return@awaitEachGesture
         var pinch = false
+        var span = 1f
         var drag = false
         var last = first.position
         while (true) {
@@ -100,7 +101,14 @@ private fun Modifier.metering(ui: FinderUi): Modifier = semantics {
             if (event.changes.size > 1) {
                 pinch = true
                 previousAt = -1_000
-                ui.zoomBy(event.calculateZoom())
+                // One deliberate pinch per lens. The pointer handler is keyed by
+                // lens, so switching cannot turn the rest of a pinch into a focus tap.
+                val factor = event.calculateZoom()
+                if (factor.isFinite() && factor > 0f) span *= factor
+                if (span >= 1.25f || span <= .8f) {
+                    ui.stepLens(if (span > 1f) 1 else -1)
+                    span = 1f
+                }
                 event.changes.forEach { it.consume() }
             }
             val point = event.changes.first()

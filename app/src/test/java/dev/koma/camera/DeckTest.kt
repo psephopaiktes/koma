@@ -90,17 +90,12 @@ class DeckTest {
             assertEquals(Flash.OFF, ui.flash)
             ui.flash = Flash.AUTO
             inspect("camera")
-            ui.zoomBy(2f)
-            assertEquals(2f, ui.recipe().crop)
-            ui.zoomBy(10f)
-            assertEquals(ui.state.maxZoom, ui.recipe().crop)
             ui.settings = true
             ui.ringStatus = RingStatus.WAITING
             inspect("settings")
-            ui.zoomBy(.5f)
-            assertEquals(ui.state.maxZoom, ui.recipe().crop)
+            ui.stepLens(-1)
+            assertEquals(primary, ui.state.lens)
             ui.settings = false
-            ui.zoomBy(.01f)
             assertEquals(1f, ui.recipe().crop)
             val before = ui.recipe()
             assertFalse(before.keepRaw)
@@ -119,7 +114,8 @@ class DeckTest {
             assertEquals(Flash.ON, ui.flash)
             assertTrue(ui.retainOriginal)
             val fixed = ui.recipe().crop
-            ui.zoomBy(2f)
+            ui.stepLens(1)
+            assertEquals(primary, ui.state.lens)
             assertEquals(fixed, ui.recipe().crop)
             inspect("snap")
             ui.choose(Ratio.WIDE)

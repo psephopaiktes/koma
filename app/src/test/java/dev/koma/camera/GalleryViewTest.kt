@@ -14,9 +14,11 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.drawToBitmap
 import java.io.File
@@ -53,9 +55,20 @@ class GalleryViewTest {
                 settle()
                 return view
             }
-            fun ComposeView.snapshot(name: String) {
+            fun ComposeView.snapshot(name: String, expectedFills: List<Color> = emptyList()) {
                 val image = drawToBitmap()
                 try {
+                    if (expectedFills.isNotEmpty()) {
+                        // Check the actual fills, away from the photo grid and top bar.
+                        val w = image.width / 2
+                        val h = image.height / 3
+                        val menu = IntArray(w * h)
+                        image.getPixels(menu, 0, w, image.width - w, image.height - h, w, h)
+                        for (fill in expectedFills) {
+                            val argb = fill.toArgb()
+                            assertTrue("Missing system color $fill in $name", menu.count { it == argb } > 500)
+                        }
+                    }
                     val file = File("build/reports/finder/$name.png")
                     file.parentFile?.mkdirs()
                     file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
@@ -87,9 +100,10 @@ class GalleryViewTest {
                     onDelete = {}, onPick = { imports.add("gallery") }, onFiles = { imports.add("files") },
                     onRetry = {})
             }
-            grid.snapshot("gallery")
+            val system = dynamicDarkColorScheme(activity)
+            grid.snapshot("gallery", listOf(system.primary))
             assertTrue(grid.activate("写真を取り込む"))
-            grid.snapshot("gallery-open")
+            grid.snapshot("gallery-open", listOf(system.primary, system.primaryContainer))
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
             assertTrue(grid.activate("写真を取り込む"))

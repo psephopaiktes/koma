@@ -8,7 +8,6 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics as C
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest as R
-import android.hardware.camera2.CaptureResult as T
 import android.util.Size
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -30,41 +29,34 @@ internal fun dngSize(
     size in sizes && w in 8..16384 && h in 8..16384 && w.toLong() * h <= 100_000_000
 }
 
-/** The selected angle and the camera supplying the buffers need not be the same. */
-internal data class CameraRoute(
-    val target: CameraLens,
-    val stream: CameraLens = target,
-    val zoom: Float? = null,
-    val withRaw: Boolean = false
-)
+internal interface NativeLens {
+    val lens: Lens
+    val physicalId: String?
+    val supportsRaw: Boolean
+}
 
-// Allow small HAL rounding but keep the shutter disabled during a zoom transition.
-internal fun zoomApplied(requested: Float, applied: Float?) =
-    applied != null && abs(applied - requested) <= requested * .02f
+// Keep alternatives for a failed session, with one preferred sensor per focal length.
+internal fun <T : NativeLens> List<T>.nativeLensOrder() =
+    sortedWith(compareBy<T> { it.lens.mm }.thenBy { !it.supportsRaw }.thenBy { it.physicalId != null })
 
-/** Match only members of a real logical multi-camera, including public child IDs. */
-internal class LogicalZoom(
-    private val deviceId: String,
-    private val members: Set<String>,
-    private val baseMm: Float,
-    private val minRatio: Float,
-    private val maxRatio: Float
-) {
-    fun ratioFor(device: String, physical: String?, mm: Float?): Float? {
-        if (physical != null && device != deviceId) return null
-        if ((physical ?: device) !in members || mm == null || mm <= 0f || baseMm <= 0f) return null
-        val ratio = mm / baseMm
-        return ratio.takeIf { it.isFinite() && it in minRatio..maxRatio }
-    }
+/** Preview, JPEG and optional RAW all use this one camera or physical child. */
+internal data class CameraRoute<T : NativeLens>(val target: T, val withRaw: Boolean) {
+    fun jpegFallback() = if (withRaw) copy(withRaw = false) else null
+}
+
+internal fun <T : NativeLens> List<T>.nativeRoute(requestedId: String?): CameraRoute<T>? {
+    val target = firstOrNull { it.lens.id == requestedId }
+        ?: minByOrNull { abs(it.lens.mm - 23) } ?: return null
+    return CameraRoute(target, target.supportsRaw)
 }
 
 /** A physical-only ID is usable as an output of its parent, never via openCamera. */
 internal class CameraLens(
     val deviceId: String,
-    val physicalId: String?,
+    override val physicalId: String?,
     val parent: C,
     val info: C
-) {
+) : NativeLens {
     private val map = requireNotNull(info[C.SCALER_STREAM_CONFIGURATION_MAP])
     private fun Size.area() = width.toLong() * height
     private fun Size.aspect() = width.toFloat() / height
@@ -74,7 +66,7 @@ internal class CameraLens(
     // 35 mm equivalent inferred from the diagonal, not a claim about a particular handset.
     private val equivalent = focalLengths.filter { it > 0 && diagonal > 0 }
         .map { 43.2666f * it / diagonal }.filter { it.isFinite() }.minByOrNull { abs(23 - it) }
-    val lens = Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", equivalent?.roundToInt() ?: 23)
+    override val lens = Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", equivalent?.roundToInt() ?: 23)
 
     // Prefer a binned, full-angle frame for single-shot capture. Some phones
     // advertise a 200 MP stream that exceeds both the renderer and session budget.
@@ -111,6 +103,8 @@ internal class CameraLens(
         candidates.firstOrNull { (it.width to it.height) == exact }
     }.getOrNull()
 
+    override val supportsRaw get() = raw != null
+
     val active = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: Rect(0, 0, jpeg.width, jpeg.height)
     private val parentArea = parent[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: active
     private fun remap(area: Rect, from: Rect, to: Rect): Rect {
@@ -127,25 +121,6 @@ internal class CameraLens(
 
     val orientation = info[C.SENSOR_ORIENTATION] ?: 90
     val keys = parent.availableCaptureRequestKeys.toSet()
-    // Broken optional zoom metadata must not hide an otherwise usable lens.
-    private val zoom = runCatching {
-        if (physicalId != null || equivalent == null || R.CONTROL_ZOOM_RATIO !in keys ||
-            C.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA !in
-            (parent[C.REQUEST_AVAILABLE_CAPABILITIES] ?: intArrayOf()) ||
-            T.CONTROL_ZOOM_RATIO !in parent.availableCaptureResultKeys) return@runCatching null
-        parent[C.CONTROL_ZOOM_RATIO_RANGE]?.let {
-            LogicalZoom(deviceId, parent.physicalCameraIds, equivalent, it.lower, it.upper)
-        }
-    }.getOrNull()
-
-    fun jpegRoute(lenses: List<CameraLens>): CameraRoute {
-        for (camera in lenses) {
-            val ratio = camera.zoom?.ratioFor(deviceId, physicalId, equivalent) ?: continue
-            return CameraRoute(this, camera, ratio)
-        }
-        return CameraRoute(this)
-    }
-
     val physicalKeys = if (physicalId != null) parent.availablePhysicalCameraRequestKeys.orEmpty()
         .toSet() else emptySet()
     val afRegions = (parent[C.CONTROL_MAX_REGIONS_AF] ?: 0) > 0 && R.CONTROL_AF_REGIONS in keys
@@ -185,10 +160,7 @@ internal class CameraLens(
                         .getOrNull()?.let(found::add)
                 }
             }
-            // Prefer a RAW-capable sensor for each button. Keep its logical parent
-            // available for JPEG fallback even if both report the same focal length.
-            return found.sortedWith(compareBy<CameraLens> { it.lens.mm }
-                .thenBy { it.raw == null }.thenBy { it.physicalId != null }.thenBy { it.zoom == null })
+            return found.nativeLensOrder()
         }
     }
 }

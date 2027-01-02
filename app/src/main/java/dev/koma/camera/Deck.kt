@@ -357,7 +357,7 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
     }
     val info = buildList {
         if (!ui.expanded && ui.model.keepRaw) add(if (ui.state.ready && !ui.state.raw) "JPEG" else "RAW")
-        if (!ui.snap && ui.crop > 1.01f) add(String.format(Locale.US, "クロップ %.1f×", ui.crop))
+        if (!ui.snap && !ui.expanded && ui.state.lenses.size > 1) ui.state.lens?.let { add("${it.mm} mm") }
         if (ui.exposure != 0f) add(String.format(Locale.US, "%+.1f EV", ui.exposure))
     }
     // Preserve a tap target on each side of the centered status when folded.

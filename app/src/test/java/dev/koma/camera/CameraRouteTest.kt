@@ -4,31 +4,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CameraRouteTest {
-    private val zoom = LogicalZoom("0", setOf("wide", "tele"), 24f, .5f, 4f)
+    private class Sensor(
+        override val lens: Lens,
+        override val supportsRaw: Boolean,
+        override val physicalId: String? = null
+    ) : NativeLens
 
-    @Test fun logicalZoomMatchesHiddenAndIndependentlyOpenableMembers() {
-        assertEquals(.5f, zoom.ratioFor("0", "wide", 12f))
-        assertEquals(3f, zoom.ratioFor("tele", null, 72f))
-        assertEquals(4f, zoom.ratioFor("0", "tele", 96f))
+    private val wide = Sensor(Lens("0/wide", 14), false, "wide")
+    private val main = Sensor(Lens("0", 23), true)
+    private val tele = Sensor(Lens("0/tele", 75), true, "tele")
+
+    @Test fun sortNativeAnglesAndPreferRawThenPublicIdForDuplicates() {
+        val jpegTele = Sensor(Lens("2", 75), false)
+        val otherMain = Sensor(Lens("0/main", 23), true, "main")
+        val sorted = listOf(jpegTele, otherMain, tele, main, wide).nativeLensOrder()
+        assertEquals(listOf(wide, main, otherMain, tele, jpegTele), sorted)
+        assertEquals(listOf(wide, main, tele), sorted.distinctBy { it.lens.mm })
     }
 
-    @Test fun unsupportedAnglesStayOnTheirDedicatedCamera() {
-        assertNull(zoom.ratioFor("other", "wide", 12f))
-        assertNull(zoom.ratioFor("0", "other", 72f))
-        assertNull(zoom.ratioFor("other", null, 72f))
-        assertNull(zoom.ratioFor("tele", null, null))
-        assertNull(zoom.ratioFor("tele", null, Float.NaN))
-        assertNull(zoom.ratioFor("0", "wide", 11f))
-        assertNull(zoom.ratioFor("tele", null, 97f))
+    @Test fun selectJpegOnlyAndRawChildrenByTheirExactIds() {
+        val available = listOf(wide, main, tele)
+        val jpeg = requireNotNull(available.nativeRoute("0/wide"))
+        assertSame(wide, jpeg.target)
+        assertFalse(jpeg.withRaw)
+        assertNull(jpeg.jpegFallback())
+        val raw = requireNotNull(available.nativeRoute("0/tele"))
+        assertSame(tele, raw.target)
+        assertTrue(raw.withRaw)
+        val fallback = requireNotNull(raw.jpegFallback())
+        assertSame(tele, fallback.target)
+        assertFalse(fallback.withRaw)
+        assertNull(fallback.jpegFallback())
     }
 
-    @Test fun waitForTheSelectedFieldOfViewIncludingTheReturnToOneX() {
-        assertFalse(zoomApplied(3f, 1f))
-        assertFalse(zoomApplied(1f, 3f))
-        assertFalse(zoomApplied(.5f, null))
-        assertFalse(zoomApplied(.5f, Float.NaN))
-        assertTrue(zoomApplied(.5f, .501f))
-        assertTrue(zoomApplied(1f, 1f))
+    @Test fun missingSelectionDefaultsToNearestAvailableNormalLens() {
+        assertSame(main, listOf(wide, main, tele).nativeRoute(null)?.target)
+        assertSame(wide, listOf(wide, tele).nativeRoute("unavailable")?.target)
+        assertNull(emptyList<Sensor>().nativeRoute(null))
     }
 
     @Test fun useADngCreatorCompatibleSizeEvenWhenABinnedSizeIsAlsoAdvertised() {

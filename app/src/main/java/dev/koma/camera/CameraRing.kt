@@ -7,7 +7,6 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import kotlin.math.pow
 
 internal enum class RingStatus(val label: String) {
     UNKNOWN("未確認"), ABSENT("未検出"), FAILED("接続できません"),
@@ -25,19 +24,20 @@ private fun SensorManager.ring(): Sensor? {
 
 @Composable
 internal fun CameraRing(activity: MainActivity, ui: FinderUi, enabled: Boolean) {
-    DisposableEffect(activity, enabled, ui.state.lens?.id) {
+    // Keep the same counter baseline while the selected physical camera reopens.
+    DisposableEffect(activity, ui, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }
         val manager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val motion = RingMotion()
         var live = true
+        fun applySteps(steps: Int) {
+            if (motion.received) ui.ringStatus = RingStatus.RECEIVED
+            if (steps != 0) ui.stepLens(if (ui.reverseRing) -steps else steps)
+        }
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 if (!live) return
-                val factor = motion.turn(event.values, event.timestamp)
-                if (factor != 1f) {
-                    ui.ringStatus = RingStatus.RECEIVED
-                    ui.zoomBy(if (ui.reverseRing) 1f / factor else factor)
-                }
+                applySteps(motion.turn(event.values, event.timestamp))
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
@@ -54,11 +54,7 @@ internal fun CameraRing(activity: MainActivity, ui: FinderUi, enabled: Boolean) 
         if (status != RingStatus.WAITING || ui.ringStatus != RingStatus.RECEIVED) ui.ringStatus = status
         // Some devices forward the wheel as Android input. Never apply both streams.
         if (status != RingStatus.WAITING) activity.rotaryZoom = { steps ->
-            if (live && steps.isFinite() && steps != 0f) {
-                ui.ringStatus = RingStatus.RECEIVED
-                val exponent = steps.coerceIn(-6f, 6f) / 12f
-                ui.zoomBy(2f.pow(if (ui.reverseRing) -exponent else exponent))
-            }
+            if (live) applySteps(motion.wheel(steps))
         }
         onDispose {
             live = false
