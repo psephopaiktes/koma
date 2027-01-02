@@ -1,0 +1,323 @@
+package dev.koma.camera
+
+import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val Panel = Color(0xc0121717)
+
+private fun Modifier.panel() = clip(CircleShape).background(Panel)
+
+@Composable
+private fun Option(label: String, selected: Boolean, modifier: Modifier = Modifier,
+                   enabled: Boolean = true, click: () -> Unit) {
+    val color by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+    Box(modifier.height(48.dp).clip(CircleShape).selectable(selected, enabled, role = Role.RadioButton, onClick = click)
+        .padding(3.dp).background(color, if (selected) RoundedCornerShape(15.dp) else CircleShape),
+        contentAlignment = Alignment.Center) {
+        Text(label, fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color(0xff0f1916) else if (enabled) Color.White else Color.LightGray)
+    }
+}
+
+@Composable
+private fun RatioBar(ui: FinderUi, horizontal: Boolean) {
+    Row(Modifier.fillMaxWidth().panel()) {
+        Ratio.entries.forEach { ratio ->
+            Option(ratio.label(horizontal), ui.ratio == ratio, Modifier.weight(1f), !ui.frozen) {
+                ui.choose(ratio)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickRatio(ui: FinderUi, horizontal: Boolean, modifier: Modifier) {
+    Box(modifier.panel().pointerInput(ui.frozen) {
+        if (ui.frozen) return@pointerInput
+        var origin = ui.ratio
+        var distance = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { origin = ui.ratio; distance = 0f; ui.quick = true },
+            onDragCancel = { ui.ratio = origin; ui.quick = false },
+            onDragEnd = { ui.choose(ui.ratio) }
+        ) { change, dx ->
+            change.consume()
+            distance += dx
+            ui.ratio = ratioAt(origin, (distance / 30.dp.toPx()).roundToInt())
+        }
+    }.clickable(enabled = !ui.frozen, role = Role.Button, onClickLabel = "比率を選ぶ") {
+        ui.quick = !ui.quick
+    }.height(48.dp).widthIn(min = 74.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+        Text(ui.ratio.label(horizontal), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun ModeBar(ui: FinderUi) {
+    val enabled = !ui.frozen && !ui.model.raw
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.weight(1f).panel()) {
+            Option("一眼", !ui.snap, Modifier.weight(.9f), enabled) { ui.switch(Look.CAMERA) }
+            Option("スナップ", ui.snap, Modifier.weight(1.3f), enabled) { ui.switch(Look.SNAP) }
+        }
+        val lens = ui.state.lens
+        if (ui.snap) {
+            val mm = (ui.crop * (lens?.mm ?: 23)).roundToInt()
+            Box(Modifier.weight(1f).height(48.dp).panel(), contentAlignment = Alignment.Center) {
+                Text("$mm mm 相当", fontWeight = FontWeight.Medium, fontSize = 14.sp, color = Color.White)
+            }
+        } else {
+            val scroll = rememberScrollState()
+            val lenses = ui.state.lenses
+            Row(Modifier.weight(1f).panel().horizontalScroll(scroll), horizontalArrangement = Arrangement.Center) {
+                if (lenses.isEmpty()) {
+                    Text("レンズ", Modifier.padding(14.dp), color = Color.White, fontSize = 13.sp)
+                }
+                lenses.forEach {
+                    Option(if (lenses.size == 1) "${it.mm} mm" else it.mm.toString(), lens?.id == it.id,
+                        Modifier.width(if (lenses.size == 1) 112.dp else 50.dp), enabled) { ui.switch(Look.CAMERA, it.id) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RawSwitch(ui: FinderUi) {
+    val enabled = !ui.frozen && (ui.rawAllowed || ui.model.raw)
+    Row(Modifier.panel().toggleable(ui.model.raw, enabled, role = Role.Switch) { ui.model.raw = it }
+        .padding(start = 14.dp, end = 8.dp).height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column {
+            Text("RAWも残す", color = if (enabled) Color.White else Color.LightGray, fontSize = 13.sp,
+                fontWeight = FontWeight.Bold, lineHeight = 16.sp)
+            val hint = when {
+                ui.flash != Flash.OFF -> "発光を切ると有効"
+                ui.state.ready && !ui.state.raw -> "このレンズは非対応"
+                else -> "次の1枚だけ"
+            }
+            Text(hint, fontSize = 10.sp, color = Color.LightGray, lineHeight = 14.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(ui.model.raw, onCheckedChange = null, enabled = enabled, thumbContent =
+            if (ui.model.raw) ({ Icon(Icons.Default.Check, null, Modifier.size(16.dp)) }) else null)
+    }
+}
+
+@Composable
+private fun FlashControl(ui: FinderUi) {
+    val label = when (ui.flash) { Flash.OFF -> "切"; Flash.AUTO -> "自動"; Flash.ON -> "入" }
+    val enabled = !ui.frozen && !ui.model.raw && ui.state.flash
+    Row(Modifier.panel().clickable(enabled, role = Role.Button, onClickLabel = "発光を切り替える") {
+        ui.flash = Flash.entries[(ui.flash.ordinal + 1) % Flash.entries.size]
+    }.height(48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val color = when {
+            !enabled -> Color.Gray
+            ui.flash == Flash.ON || (ui.flash == Flash.AUTO && ui.state.dark) -> Peach
+            else -> Color.White
+        }
+        Canvas(Modifier.size(20.dp).semantics { contentDescription = "フラッシュ" }) {
+            val a = size.width
+            drawPath(Path().apply {
+                moveTo(.52f*a, .05f*a); lineTo(.18f*a,.56f*a); lineTo(.47f*a,.56f*a)
+                lineTo(.38f*a,.97f*a); lineTo(.84f*a,.37f*a); lineTo(.56f*a,.37f*a)
+                lineTo(.73f*a,.05f*a); close()
+            }, color)
+        }
+        Text(label, color = color, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun Adjust(ui: FinderUi) {
+    IconButton(onClick = { ui.settings = true }, modifier = Modifier.panel(), enabled = !ui.frozen) {
+        Canvas(Modifier.size(22.dp).semantics { contentDescription = "撮影設定" }) {
+            val d = size.width
+            listOf(.32f, .67f, .44f).forEachIndexed { index, x ->
+                val y = (.2f + index*.30f)*d
+                drawLine(Color.White, Offset(.08f*d,y), Offset(.92f*d,y), 1.65.dp.toPx(), StrokeCap.Round)
+                drawCircle(Color.White, .113f*d, Offset(x*d, y))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShotButton(ui: FinderUi) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val inner by animateDpAsState(if (pressed || ui.model.busy) 49.dp else 66.dp)
+    val shape by animateDpAsState(if (pressed || ui.model.busy) 16.dp else 36.dp)
+    val color by animateColorAsState(MaterialTheme.colorScheme.primary)
+    val label = when {
+        ui.remaining > 0 -> "タイマーを中止"
+        ui.model.busy -> "保存中"
+        else -> "撮影"
+    }
+    Box(Modifier.size(84.dp).clip(CircleShape).background(Color(0xcc0c0e0d))
+        .border(3.dp, color, CircleShape).semantics { contentDescription = label }
+        .clickable(source, null, ui.state.ready && !ui.model.busy, role = Role.Button, onClick = ui::shoot),
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(inner).background(color, RoundedCornerShape(shape)), contentAlignment = Alignment.Center) {
+            if (ui.model.busy) CircularProgressIndicator(Modifier.size(26.dp), color = Panel, strokeWidth = 2.dp)
+            else if (ui.timer > 0) Text((if (ui.remaining > 0) ui.remaining else ui.timer).toString(),
+                fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Panel)
+        }
+    }
+}
+
+@Composable
+private fun Thumbnail(ui: FinderUi, thumb: Bitmap?) {
+    Box(Modifier.size(52.dp).clip(RoundedCornerShape(17.dp)).background(Panel)
+        .border(1.dp, Color.White.copy(alpha = .4f), RoundedCornerShape(17.dp))
+        .clickable(enabled = !ui.frozen, role = Role.Button) {
+            ui.model.raw = false
+            ui.model.gallery = true
+        }.semantics { contentDescription = "最近の撮影と写真の取り込み" },
+        contentAlignment = Alignment.Center) {
+        if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Icon(Icons.Default.Add, null, tint = Color.White)
+    }
+}
+
+@Composable
+private fun Fold(ui: FinderUi) {
+    val expanded = ui.expanded
+    IconButton(onClick = ui::toggle, modifier = Modifier.size(52.dp).panel()) {
+        Icon(Icons.Default.KeyboardArrowDown, if (expanded) "操作を畳む" else "操作を展開",
+            Modifier.size(32.dp).rotate(if (expanded) 0f else 180f), tint = Color.White)
+    }
+}
+
+@Composable
+internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
+    val insets = WindowInsets.safeDrawing
+    if (ui.expanded) {
+        if (!horizontal) {
+            Row(Modifier.align(Alignment.TopCenter).windowInsetsPadding(insets)
+                .padding(horizontal = 12.dp, vertical = 12.dp).widthIn(max = 490.dp).fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                FlashControl(ui)
+                RawSwitch(ui)
+                Adjust(ui)
+            }
+        } else {
+            Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(insets).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FlashControl(ui); Adjust(ui) }
+                RawSwitch(ui)
+            }
+        }
+    }
+    if (!horizontal) {
+        Column(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(insets).padding(14.dp)
+            .widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ui.expanded) ModeBar(ui)
+            if (ui.expanded || ui.quick) RatioBar(ui, false)
+            if (!ui.expanded) QuickRatio(ui, false, Modifier)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                Box(Modifier.align(Alignment.CenterStart)) { Thumbnail(ui, thumb) }
+                Box(Modifier.align(Alignment.Center)) { ShotButton(ui) }
+                Box(Modifier.align(Alignment.CenterEnd)) { Fold(ui) }
+            }
+        }
+    } else {
+        Row(Modifier.align(Alignment.CenterEnd).windowInsetsPadding(insets).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.widthIn(max = 318.dp), horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (ui.expanded) ModeBar(ui)
+                if (ui.expanded || ui.quick) RatioBar(ui, true)
+                if (!ui.expanded) QuickRatio(ui, true, Modifier)
+            }
+            Column(Modifier.fillMaxHeight().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
+                Fold(ui)
+                ShotButton(ui)
+                Thumbnail(ui, thumb)
+            }
+        }
+    }
+    val info = buildList {
+        if (!ui.expanded && ui.model.raw) add("RAW・次の1枚")
+        if (ui.flash == Flash.ON || (ui.flash == Flash.AUTO && ui.state.dark)) add("発光予定")
+        if (!ui.snap && ui.crop > 1.01f) add(String.format(Locale.US, "クロップ %.1f×", ui.crop))
+        if (ui.exposure != 0f) add(String.format(Locale.US, "%+.1f EV", ui.exposure))
+    }
+    if (info.isNotEmpty()) Text(info.joinToString("   "), Modifier.align(Alignment.TopCenter)
+        .windowInsetsPadding(insets).padding(top = if (horizontal || !ui.expanded) 14.dp else 74.dp)
+        .panel().padding(horizontal = 12.dp, vertical = 5.dp), color = Color.White, fontSize = 12.sp)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SettingsSheet(ui: FinderUi) {
+    ModalBottomSheet(onDismissRequest = { ui.settings = false },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+            Text("撮影設定", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            fun store(key: String, value: Boolean) = ui.model.prefs.edit().putBoolean(key, value).apply()
+            GuideSetting("グリッド", ui.grid) { ui.grid = it; store("grid", it) }
+            GuideSetting("水平器", ui.level) { ui.level = it; store("level", it) }
+            GuideSetting("俯瞰ガイド", ui.overhead) { ui.overhead = it; store("overhead", it) }
+            Spacer(Modifier.height(12.dp))
+            Text("セルフタイマー", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth().panel()) {
+                listOf(0,3,10).forEach { seconds ->
+                    Option(if (seconds == 0) "切" else "${seconds}秒", ui.timer == seconds,
+                        Modifier.weight(1f)) { ui.timer = seconds }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("タップでピントを合わせ、上下にスワイプして明るさを調整します。ダブルタップでAE/AFを固定・解除できます。",
+                style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
+            Spacer(Modifier.height(14.dp))
+            TextButton(onClick = { ui.settings = false; ui.model.raw = false; ui.model.gallery = true }) {
+                Text("最近の撮影・写真の取り込み")
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun GuideSetting(label: String, value: Boolean, set: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(56.dp).toggleable(value, role = Role.Switch, onValueChange = set),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        Switch(value, onCheckedChange = null)
+    }
+}

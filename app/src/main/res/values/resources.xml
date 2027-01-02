@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">KOMA</string>
+    <color name="canvas">#101A18</color>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:windowSplashScreenBackground">@color/canvas</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/mark</item>
+        <item name="android:colorAccent">#B5EBD5</item>
+    </style>
+</resources>

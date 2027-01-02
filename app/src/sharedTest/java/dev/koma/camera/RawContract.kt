@@ -1,0 +1,121 @@
+package dev.koma.camera
+
+import android.graphics.BitmapFactory
+import androidx.exifinterface.media.ExifInterface as Exif
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+abstract class RawContract {
+    // A DngCreator-style 16-bit Bayer strip. JPEG previews cannot
+    // substitute for the mosaic: the only image in this fixture is the raw strip.
+    private fun fixture(): ByteArray {
+        val pixelStart = 2048
+        val bytes = ByteArray(pixelStart + 64 * 48 * 2)
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        b.putShort(0x4949).putShort(42).putInt(8)
+        var payload = 512
+        var count = 0
+        b.position(10)
+        fun tag(id: Int, type: Int, vararg values: Int) {
+            val length = when (type) { 1, 2 -> 1; 3 -> 2; else -> 4 } * values.size
+            b.putShort(id.toShort()).putShort(type.toShort())
+                .putInt(if (type == 5 || type == 10) values.size / 2 else values.size)
+            val end = b.position() + 4
+            if (length > 4) {
+                b.putInt(payload)
+                b.position(payload)
+                payload += (length + 3) and -4
+            }
+            for (v in values) when (type) {
+                1, 2 -> b.put(v.toByte())
+                3 -> b.putShort(v.toShort())
+                else -> b.putInt(v)
+            }
+            b.position(end)
+            count++
+        }
+        fun text(id: Int, value: String) = tag(id, 2, *IntArray(value.length + 1) {
+            value.getOrNull(it)?.code ?: 0
+        })
+        tag(254, 4, 0)
+        tag(256, 4, 64)
+        tag(257, 4, 48)
+        tag(258, 3, 16)
+        tag(259, 3, 1)
+        tag(262, 3, 32803)
+        text(271, "KOMA test")
+        text(272, "DNG fixture")
+        tag(273, 4, pixelStart)
+        tag(274, 3, 6)
+        tag(277, 3, 1)
+        tag(278, 4, 48)
+        tag(279, 4, 64 * 48 * 2)
+        tag(33421, 3, 2, 2)
+        tag(33422, 1, 0, 1, 1, 2)
+        tag(34665, 4, 1024)
+        tag(50706, 1, 1, 4, 0, 0)
+        tag(50707, 1, 1, 1, 0, 0)
+        text(50708, "KOMA synthetic DNG")
+        tag(50713, 3, 2, 2)
+        tag(50714, 5, 64,1, 64,1, 64,1, 64,1)
+        tag(50717, 4, 4095)
+        tag(50719, 4, 0, 0)
+        tag(50720, 4, 64, 48)
+        tag(50721, 10, 1,1, 0,1, 0,1, 0,1, 1,1, 0,1, 0,1, 0,1, 1,1)
+        tag(50728, 5, 1,1, 1,1, 1,1)
+        tag(50778, 3, 21)
+        tag(50829, 4, 0, 0, 48, 64)
+        b.putShort(8, count.toShort())
+        b.position(1026)
+        count = 0
+        tag(33434, 5, 1, 400)
+        tag(34855, 3, 200)
+        text(36867, "2026:07:03 19:15:07")
+        tag(37386, 5, 722, 100)
+        b.putShort(1024, count.toShort())
+        b.position(pixelStart)
+        repeat(48) {
+            for (x in 0 until 64) b.putShort(if (x < 32) 240 else 3000)
+        }
+        return bytes
+    }
+
+    @Test fun onlyRawPixelsAreDevelopedUprightAndMissingRawFallsBack() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "render").toFile()
+        try {
+            val file = File(dir, "capture.dng")
+            val bytes = fixture()
+            file.writeBytes(bytes)
+            val output = File(dir, "developed.jpg")
+            val recipe = Recipe(Look.CAMERA, Ratio.SENSOR, imported = true)
+            val result = Render.develop(Source(null, file), output, recipe)
+            assertTrue(result.usedRaw)
+            assertNull(result.warning)
+            assertArrayEquals(bytes, file.readBytes())
+            val bitmap = checkNotNull(BitmapFactory.decodeFile(output.path))
+            assertEquals(48, bitmap.width)
+            assertEquals(64, bitmap.height)
+            assertTrue((bitmap.getPixel(20, 56) and 255) - (bitmap.getPixel(20, 8) and 255) > 75)
+            bitmap.recycle()
+            val exif = Exif(output)
+            assertEquals(1, exif.getAttributeInt(Exif.TAG_ORIENTATION, 0))
+            assertEquals("DNG fixture", exif.getAttribute(Exif.TAG_MODEL))
+            assertEquals("2026:07:03 19:15:07", exif.getAttribute(Exif.TAG_DATETIME_ORIGINAL))
+            assertEquals(200, exif.getAttributeInt(Exif.TAG_PHOTOGRAPHIC_SENSITIVITY, 0))
+            assertEquals(0.0025, exif.getAttributeDouble(Exif.TAG_EXPOSURE_TIME, 0.0), 0.00001)
+            assertEquals(7.22, exif.getAttributeDouble(Exif.TAG_FOCAL_LENGTH, 0.0), 0.00001)
+
+            val broken = File(dir, "truncated.dng").apply { writeBytes(bytes.copyOf(2050)) }
+            val fallback = Render.develop(Source(output, broken), File(dir, "fallback.jpg"), recipe)
+            assertFalse(fallback.usedRaw)
+            assertNotNull(fallback.warning)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}

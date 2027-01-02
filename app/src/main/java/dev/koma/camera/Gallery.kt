@@ -1,0 +1,292 @@
+package dev.koma.camera
+
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+internal val GalleryBlack = Color(0xff0c0e0e)
+internal val GalleryGrey = Color(0xffb1b7b4)
+internal val GalleryPanel = Color(0xff1b201f)
+
+private fun Throwable.localized(fallback: String): String =
+    message?.takeIf { it.any { char -> char in 'ぁ'..'ヿ' || char in '一'..'龯' } } ?: fallback
+
+@Composable
+fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, defaultLook: Look) {
+    val host = LocalContext.current
+    val c = host.applicationContext
+    val scope = rememberCoroutineScope()
+    val snack = remember { SnackbarHostState() }
+    var shots by remember { mutableStateOf<List<Shot>?>(null) }
+    var change by remember { mutableIntStateOf(0) }
+    var pending by remember { mutableIntStateOf(0) }
+    var detail by remember { mutableStateOf<Shot?>(null) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var export by remember { mutableStateOf<List<Shot>>(emptyList()) }
+    var delete by remember { mutableStateOf<Shot?>(null) }
+    var destination by remember { mutableStateOf<List<Shot>>(emptyList()) }
+    var queue by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var draft by remember { mutableStateOf<Draft?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
+
+    fun message(text: String) {
+        scope.launch {
+            snack.currentSnackbarData?.dismiss()
+            snack.showSnackbar(text)
+        }
+    }
+    fun task(label: String, failure: String, action: suspend () -> Unit) {
+        if (busy != null) return
+        busy = label
+        scope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message(e.localized(failure))
+            } catch (_: OutOfMemoryError) {
+                message("メモリが不足しています。写真のサイズを確認してください")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    fun add(items: List<Uri>) {
+        if (items.isEmpty()) return
+        if (queue.size + items.size > 32) message("取り込みは一度に32枚までです")
+        queue = (queue + items).distinct().take(32)
+        selected = emptySet()
+    }
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(32)) { add(it) }
+    val browse = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { add(it) }
+
+    fun writeTo(destinationUri: Uri?, folder: Boolean) {
+        val targets = destination
+        destination = emptyList()
+        if (destinationUri == null || targets.isEmpty()) return
+        task("RAWを書き出しています", "ファイルを保存できませんでした") {
+            val failed = withContext(Dispatchers.IO) {
+                targets.filter { shot ->
+                    runCatching {
+                        val uri = if (folder) {
+                            val parent = DocumentsContract.buildDocumentUriUsingTree(
+                                destinationUri, DocumentsContract.getTreeDocumentId(destinationUri)
+                            )
+                            checkNotNull(DocumentsContract.createDocument(c.contentResolver, parent, DNG_MIME, shot.rawName))
+                        } else destinationUri
+                        exportDng(c, shot, uri)
+                    }.isFailure
+                }
+            }
+            selected = failed.map { it.id }.toSet()
+            if (failed.isEmpty()) message("DNGを${targets.size}枚書き出しました")
+            else message("${failed.size}枚の書き出しに失敗しました。保存先の空き容量を確認してください")
+        }
+    }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DNG_MIME)) {
+        writeTo(it, false)
+    }
+    val saveFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        writeTo(it, true)
+    }
+
+    fun share(items: List<Shot>, raw: Boolean) {
+        task("共有の準備中", "共有できません。保存先や対応アプリを確認してください") {
+            val intent = withContext(Dispatchers.IO) { shareIntent(c, items, raw) }
+            host.startActivity(intent)
+            selected = emptySet()
+        }
+    }
+
+    fun openDraft(uri: Uri?, shot: Shot?) {
+        task("写真を読み込んでいます", "写真を開けません") {
+            try {
+                draft = withContext(Dispatchers.IO) { readDraft(c, uri, shot, defaultLook) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (uri == null) throw e
+                importError = e.localized("この写真を開けません。元の写真を選び直してください")
+            } catch (_: OutOfMemoryError) {
+                if (uri == null) message("メモリが不足しています") else importError = "写真が大きすぎます"
+            }
+        }
+    }
+    fun advance(item: Draft, skipAll: Boolean = false) {
+        if (item.original == null) queue = if (skipAll) emptyList() else queue.drop(1)
+        draft = null
+    }
+    fun discard(item: Draft, all: Boolean) {
+        task("取り込みを取り消しています", "取り込みを取り消せません") {
+            withContext(Dispatchers.IO) { Library.cancel(item.dir) }
+            advance(item, all)
+        }
+    }
+    fun save(item: Draft, recipe: Recipe) {
+        task("現像して保存しています", "保存できません。空き容量を確認してください") {
+            try {
+                val warning = withContext(Dispatchers.IO) {
+                    Library.finish(c, item.dir, item.source, recipe)
+                }
+                advance(item)
+                detail = null
+                message(warning ?: "JPEGを「Pictures/KOMA」に保存しました")
+            } catch (e: Exception) {
+                if (withContext(Dispatchers.IO) { File(item.dir, SaveRecord.RECORD).exists() }) {
+                    advance(item)
+                    detail = null
+                    message("未保存の写真は「最近の撮影」から再試行できます")
+                } else throw e
+            } finally {
+                change++
+            }
+        }
+    }
+    fun back() {
+        if (busy != null) return
+        val active = draft
+        when {
+            active != null -> discard(active, true)
+            detail != null -> detail = null
+            selected.isNotEmpty() -> selected = emptySet()
+            else -> onBack()
+        }
+    }
+    BackHandler { back() }
+    LifecycleResumeEffect(Unit) {
+        change++
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(change) {
+        val result = withContext(Dispatchers.IO) { Library.shots(c).toList() to Library.pending(c) }
+        shots = result.first
+        pending = result.second
+    }
+    LaunchedEffect(incoming) {
+        if (incoming.isNotEmpty()) {
+            add(incoming)
+            onConsumed()
+        }
+    }
+    LaunchedEffect(queue, draft, busy, importError) {
+        if (queue.isNotEmpty() && draft == null && busy == null && importError == null) {
+            openDraft(queue.first(), null)
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(GalleryBlack).safeDrawingPadding()) {
+        val editing = draft
+        val current = detail
+        when {
+            editing != null -> key(editing.dir.name) {
+                GalleryEditor(
+                    editing, if (editing.original == null) queue.size else 1,
+                    onCancel = { back() }, onSkip = { discard(editing, false) },
+                    onSave = { save(editing, it) }
+                )
+            }
+            current != null -> GalleryDetail(
+                current, change, onBack = { back() }, onEdit = { openDraft(null, current) },
+                onShare = { share(listOf(current), false) }, onExport = { export = listOf(current) },
+                onDelete = { delete = current }
+            )
+            else -> GalleryGrid(
+                shots, change, pending, selected,
+                onSelect = { selected = it }, onOpen = { detail = it }, onBack = { back() },
+                onShare = { share(it, false) }, onExport = { export = it },
+                onPick = {
+                    runCatching {
+                        choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }.onFailure { message("ファイルから写真を選んでください") }
+                },
+                onFiles = {
+                    runCatching { browse.launch(arrayOf("*/*")) }
+                        .onFailure { message("ファイル選択画面を開けません") }
+                },
+                onRetry = {
+                    task("保存を再試行しています", "保存できません。空き容量を確認してください") {
+                        message(withContext(Dispatchers.IO) { Library.recover(c) } ?: "保存を完了しました")
+                        change++
+                    }
+                }
+            )
+        }
+        SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
+    }
+    if (export.isNotEmpty()) {
+        RawExportSheet(export, onClose = { export = emptyList() }, onShare = {
+            share(export, true)
+            export = emptyList()
+        }, onFile = {
+            destination = export
+            export = emptyList()
+            runCatching {
+                if (destination.size == 1) saveFile.launch(destination.first().rawName) else saveFolder.launch(null)
+            }.onFailure { destination = emptyList(); message("保存先を開けません") }
+        })
+    }
+    delete?.let { shot ->
+        AlertDialog(
+            onDismissRequest = { delete = null }, title = { Text("RAWだけ削除しますか？") },
+            text = { Text("DNG原本 1枚（${rawSize(c, listOf(shot))}）は復元できません。完成JPEGは残ります。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    delete = null
+                    task("RAWを削除しています", "RAWを削除できませんでした") {
+                        withContext(Dispatchers.IO) { check(shot.raw?.delete() == true) }
+                        detail = null
+                        change++
+                    }
+                }) { Text("RAWだけ削除", color = Peach) }
+            },
+            dismissButton = { TextButton(onClick = { delete = null }) { Text("キャンセル") } }
+        )
+    }
+    importError?.let { text ->
+        AlertDialog(
+            onDismissRequest = { queue = emptyList(); importError = null },
+            title = { Text("取り込めませんでした") }, text = { Text(text) },
+            confirmButton = {
+                TextButton(onClick = { queue = queue.drop(1); importError = null }) {
+                    Text(if (queue.size > 1) "次の写真へ" else "閉じる")
+                }
+            },
+            dismissButton = if (queue.size > 1) {
+                { TextButton(onClick = { queue = emptyList(); importError = null }) { Text("すべて中止") } }
+            } else null
+        )
+    }
+    busy?.let { label ->
+        Dialog(onDismissRequest = {}) {
+            Surface(shape = MaterialTheme.shapes.large, color = GalleryPanel) {
+                Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(16.dp))
+                    Text(label)
+                }
+            }
+        }
+    }
+}

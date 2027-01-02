@@ -1,0 +1,256 @@
+package dev.koma.camera
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import android.view.TextureView
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+internal class FinderUi(val model: ShootModel) {
+    private val prefs = model.prefs
+    private fun readRatio(look: Look) = Ratio.entries.firstOrNull { it.name == prefs.getString(look.name, "") }
+        ?: if (look == Look.CAMERA) Ratio.SENSOR else Ratio.FILM
+    var expanded by mutableStateOf(prefs.getBoolean("expanded", true))
+    var quick by mutableStateOf(false)
+    var ratio by mutableStateOf(readRatio(model.look))
+    var settings by mutableStateOf(false)
+    var grid by mutableStateOf(prefs.getBoolean("grid", false))
+    var level by mutableStateOf(prefs.getBoolean("level", true))
+    var overhead by mutableStateOf(prefs.getBoolean("overhead", true))
+    var timer by mutableIntStateOf(0)
+    var remaining by mutableIntStateOf(0)
+    var flash by mutableStateOf(Flash.OFF)
+    var exposure by mutableFloatStateOf(0f)
+    var zoom by mutableFloatStateOf(1f)
+    var preferred by mutableStateOf(prefs.getString("lens", null))
+    var target by mutableStateOf<Offset?>(null)
+    var touched by mutableLongStateOf(0L)
+    var state by mutableStateOf(CameraState())
+    var engine by mutableStateOf<KomaCamera?>(null)
+    val snap get() = model.look == Look.SNAP
+    val frozen get() = model.busy || remaining > 0
+    val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
+        else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
+    val rawAllowed get() = state.ready && state.raw && flash == Flash.OFF
+
+    fun toggle() {
+        expanded = !expanded
+        quick = false
+        prefs.edit { putBoolean("expanded", expanded) }
+    }
+
+    fun choose(value: Ratio) {
+        ratio = value
+        quick = false
+        prefs.edit { putString(model.look.name, value.name) }
+    }
+
+    fun switch(look: Look, lens: String? = null) {
+        if (frozen || model.raw) return
+        if (look == model.look && (lens == null || lens == state.lens?.id)) return
+        val primary = state.lenses.minByOrNull { abs(it.mm - 23) }?.id
+        val next = if (look == Look.SNAP) primary
+            else state.lenses.firstOrNull { it.id == (lens ?: preferred) }?.id ?: primary
+        if (lens != null) preferred = lens
+        model.look = look
+        ratio = readRatio(look)
+        zoom = 1f
+        exposure = 0f
+        flash = Flash.OFF
+        target = null
+        engine?.unlock()
+        prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
+        if (next != state.lens?.id) {
+            state = state.copy(ready = false, locked = false)
+            engine?.start(next)
+        }
+    }
+
+    fun focus(at: Offset, double: Boolean) {
+        if (!state.ready || model.busy) return
+        if (state.locked && double) {
+            engine?.unlock()
+            target = null
+            return
+        }
+        if (state.locked && target?.let { (it - at).getDistance() < 0.07f } == true) return
+        if (state.locked) engine?.unlock()
+        target = at
+        touched++
+        engine?.focus(at.x, at.y, double)
+    }
+
+    fun changeEv(delta: Float) {
+        if (model.busy || state.evMin == state.evMax) return
+        exposure = (exposure + delta).coerceIn(state.evMin, state.evMax)
+        if (target == null) target = Offset(.5f, .5f)
+        touched++
+    }
+
+    fun shoot() {
+        if (!state.ready || model.busy) return
+        if (remaining > 0) { remaining = 0; return }
+        quick = false
+        if (timer > 0) remaining = timer else expose()
+    }
+
+    fun expose() {
+        val camera = engine ?: return
+        if (model.raw && !rawAllowed) {
+            model.notice = "現在のレンズではRAWを残せません"
+            return
+        }
+        if (state.ready) {
+            timer = 0
+            camera.configure(model.look, ratio, crop, exposure, flash)
+            model.take(camera, Recipe(model.look, ratio, model.raw, crop, exposure))
+        }
+    }
+}
+
+@Composable
+internal fun Finder(activity: MainActivity, model: ShootModel) {
+    val ui = remember { FinderUi(model) }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val active = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        activity.permitted = it
+    }
+    LaunchedEffect(active) {
+        if (!active) {
+            ui.remaining = 0
+            if (!model.busy) model.raw = false
+            ui.target = null
+            ui.flash = Flash.OFF
+            ui.exposure = 0f
+        } else if (!activity.permitted && !model.asked) {
+            model.asked = true
+            permission.launch(Manifest.permission.CAMERA)
+        }
+    }
+    LaunchedEffect(ui.touched, ui.state.locked) {
+        if (!ui.state.locked) {
+            delay(4000)
+            ui.target = null
+        }
+    }
+    LaunchedEffect(model.notice) {
+        if (model.notice != null) { delay(5500); model.notice = null }
+    }
+    LaunchedEffect(ui.remaining) {
+        if (ui.remaining > 0) {
+            delay(1000)
+            if (ui.remaining == 1) {
+                ui.remaining = 0
+                ui.expose()
+            } else if (ui.remaining > 1) ui.remaining--
+        }
+    }
+    val thumb by produceState<android.graphics.Bitmap?>(null, model.revision, active) {
+        if (active) value = withContext(Dispatchers.IO) { runCatching { latestThumb(activity) }.getOrNull() }
+    }
+    DisposableEffect(active, ui.settings, ui.state.ready) {
+        activity.shutter = if (active && !ui.settings && ui.state.ready) ui::shoot else null
+        onDispose { activity.shutter = null }
+    }
+    val horizontal = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    var retry by remember { mutableIntStateOf(0) }
+    Box(Modifier.fillMaxSize().background(Color(0xff0b1110))) {
+        if (activity.permitted && active) {
+            key(horizontal, retry) { Preview(ui, activity) }
+        }
+        if (ui.state.ready) FinderOverlay(ui, active)
+        if (!activity.permitted || ui.state.error != null) {
+            val denied = !activity.permitted
+            Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("KOMA", letterSpacing = 5.sp, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Text(if (denied) "撮影にはカメラの許可が必要です" else ui.state.error.orEmpty())
+                Spacer(Modifier.height(18.dp))
+                Button(onClick = {
+                    if (!denied) { ui.preferred = null; retry++ }
+                    else if (activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))
+                        permission.launch(Manifest.permission.CAMERA)
+                    else activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + activity.packageName)))
+                }) { Text(if (denied) "カメラを許可する" else "再接続") }
+                TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
+            }
+        } else {
+            if (!ui.state.ready && active) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            Deck(ui, horizontal, thumb)
+        }
+        val notice = model.notice
+        if (notice != null) {
+            Text(notice, Modifier.align(Alignment.Center).padding(28.dp).clip(CircleShape)
+                .background(Color(0xe8181c1a)).padding(horizontal = 24.dp, vertical = 12.dp),
+                fontSize = 14.sp, color = Color.White)
+        }
+    }
+    BackHandler(ui.quick || ui.remaining > 0) {
+        ui.quick = false
+        ui.remaining = 0
+    }
+    if (ui.settings) SettingsSheet(ui)
+    model.error?.let { error ->
+        AlertDialog(
+            onDismissRequest = { model.error = null },
+            title = { Text("保存を確認できません") },
+            text = { Text(error) },
+            confirmButton = { TextButton(onClick = model::recover) { Text("保存を再試行") } },
+            dismissButton = { TextButton(onClick = { model.error = null }) { Text("閉じる") } }
+        )
+    }
+}
+
+@Composable
+private fun Preview(ui: FinderUi, context: Context) {
+    val view = remember { TextureView(context) }
+    AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+    DisposableEffect(view) {
+        var alive = true
+        val camera = KomaCamera(context, view) { state ->
+            if (alive) {
+                ui.state = state
+                if (state.ready && !state.flash) ui.flash = Flash.OFF
+            }
+        }
+        ui.engine = camera
+        camera.start(if (ui.snap) null else ui.preferred)
+        onDispose {
+            alive = false
+            ui.engine = null
+            ui.state = CameraState()
+            camera.close()
+        }
+    }
+    LaunchedEffect(ui.engine, ui.state.ready, ui.model.look, ui.ratio, ui.crop, ui.exposure, ui.flash) {
+        ui.engine?.configure(ui.model.look, ui.ratio, ui.crop, ui.exposure, ui.flash)
+    }
+}

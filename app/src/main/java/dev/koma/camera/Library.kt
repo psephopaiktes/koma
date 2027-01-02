@@ -1,0 +1,292 @@
+package dev.koma.camera
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.provider.BaseColumns
+import android.provider.MediaStore
+import android.provider.MediaStore.MediaColumns as M
+import android.util.Size
+import androidx.exifinterface.media.ExifInterface
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+
+internal data class Shot(val dir: File, val record: SaveRecord, val raw: File?) {
+    val rawBytes = raw?.length() ?: 0L
+    val id get() = dir.name
+    val uri get() = record.uri?.let(Uri::parse)
+    val time get() = id.substringBefore('-').toLong()
+    val rawName get() = "KOMA_${id}.dng"
+}
+
+private const val MIB = 1024L * 1024L
+private const val PATH = "Pictures/KOMA/"
+private const val UNKNOWN = "JPEGの公開状態を確認できないため、自動保存を停止しました"
+private const val STORAGE = "空き容量を増やしてから保存を再試行してください"
+private val collection get() = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+private fun File.ensure(): File = apply { check(isDirectory || mkdirs()) { STORAGE } }
+
+object Library {
+    private fun work(c: Context) = File(c.noBackupFilesDir, "work").ensure()
+    private fun archive(c: Context) = File(c.noBackupFilesDir, "shots").ensure()
+    private var initialized = false
+    private val capturing = mutableSetOf<File>()
+
+    /** Only once per process, before prepare can create a live uncommitted draft. */
+    private fun initialize(c: Context) {
+        if (initialized) return
+        work(c).listFiles()?.forEach {
+            // Leave confirmed inputs in place, even when a corrupt record or a
+            // full disk prevents recovery. Each job gets an independent retry.
+            if (!canRecover(it)) it.deleteRecursively()
+        }
+        val yesterday = System.currentTimeMillis() - 86400000L
+        File(c.cacheDir, "export").listFiles()?.filter { it.lastModified() < yesterday }?.forEach {
+            it.deleteRecursively()
+        }
+        initialized = true
+    }
+
+    fun prepare(context: Context): File = prepare(context, null)
+
+    @Synchronized
+    fun prepare(context: Context, recipe: Recipe?): File {
+        initialize(context)
+        val root = work(context)
+        check(root.usableSpace >= 128 * MIB) { STORAGE }
+        return File(root, "${System.currentTimeMillis()}-${UUID.randomUUID()}").also {
+            check(it.mkdir()) { STORAGE }
+            if (recipe != null) {
+                SaveRecord(recipe, null, null).persist(it, SaveRecord.REQUEST)
+                capturing.add(it)
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun cancel(dir: File) {
+        capturing.remove(dir)
+        if (!File(dir, SaveRecord.RECORD).exists()) dir.deleteRecursively()
+    }
+
+    @Synchronized
+    internal fun preview(source: Source, recipe: Recipe): Bitmap = Render.preview(source, recipe)
+
+    @Synchronized
+    fun finish(context: Context, dir: File, source: Source, recipe: Recipe): String? {
+        capturing.remove(dir)
+        require(dir.parentFile == work(context) && dir.isDirectory) { "作業フォルダが見つかりません" }
+        if (!File(dir, SaveRecord.RECORD).exists()) {
+            val inputs = listOfNotNull(source.jpeg, source.dng)
+            require(inputs.isNotEmpty() && inputs.all { it.parentFile == dir }) { "入力画像が見つかりません" }
+            SaveRecord(recipe, source.jpeg?.name, source.dng?.name).persist(dir)
+        }
+        val warning = try {
+            resumeSave(context, dir)
+        } catch (e: Exception) {
+            if (e.message?.any { it in 'ぁ'..'ヿ' } == true) throw e
+            throw IllegalStateException("保存できませんでした。空き容量を確認して再試行してください", e)
+        }
+        if (warning == null && recipe.keepRaw && source.dng != null) {
+            val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("rawWarning", false)) {
+                prefs.edit().putBoolean("rawWarning", true).apply()
+                return "RAWはアプリ内だけに残ります。アプリを削除する前に書き出してください"
+            }
+        }
+        return warning
+    }
+
+    private fun canRecover(dir: File) = File(dir, SaveRecord.RECORD).isFile ||
+        (File(dir, SaveRecord.REQUEST).isFile &&
+            (File(dir, "capture.jpg").isFile || File(dir, "capture.dng").isFile))
+
+    @Synchronized
+    internal fun pending(context: Context) =
+        work(context).listFiles()?.count { it !in capturing && canRecover(it) } ?: 0
+
+    @Synchronized
+    fun recover(context: Context): String? {
+        initialize(context)
+        var warning: String? = null
+        var failures = 0
+        for (dir in work(context).listFiles().orEmpty()) {
+            if (dir in capturing) continue
+            try {
+                if (!SaveRecord.restoreCapture(dir)) continue
+                resumeSave(context, dir)?.let { warning = it }
+            } catch (_: Exception) {
+                failures++
+            } catch (_: OutOfMemoryError) {
+                failures++
+            }
+        }
+        return if (failures > 0) "未保存の写真が${failures}件あります。最近の撮影から再試行できます" else warning
+    }
+
+    private data class Row(val uri: Uri, val state: RowState, val trashed: Boolean)
+
+    /** A null cursor is a provider error, never proof of absence. The name query
+     * closes the small crash window between insert and the first URI checkpoint. */
+    private fun row(c: Context, id: String, uri: Uri?): Row? {
+        val args = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            if (uri == null) {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${M.DISPLAY_NAME} LIKE ? AND ${M.OWNER_PACKAGE_NAME}=?")
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("%$id%", c.packageName))
+            }
+        }
+        val cols = arrayOf(BaseColumns._ID, M.IS_PENDING, M.DISPLAY_NAME, M.OWNER_PACKAGE_NAME, M.IS_TRASHED)
+        val cursor = checkNotNull(c.contentResolver.query(uri ?: collection, cols, args, null)) {
+            "端末の写真を確認できません"
+        }
+        cursor.use {
+            if (!it.moveToFirst()) return null
+            check(it.getString(3) == c.packageName && it.getString(2)?.contains(id) == true) {
+                "保存先を確認できません"
+            }
+            val state = if (it.getInt(1) == 1 && it.getInt(4) == 0) RowState.PENDING else RowState.PUBLISHED
+            return Row(ContentUris.withAppendedId(collection, it.getLong(0)), state, it.getInt(4) != 0)
+        }
+    }
+
+    private fun insert(c: Context, id: String): Uri {
+        val values = ContentValues().apply {
+            put(M.DISPLAY_NAME, "KOMA_$id.jpg")
+            put(M.MIME_TYPE, "image/jpeg")
+            put(M.RELATIVE_PATH, PATH)
+            put(M.IS_PENDING, 1)
+        }
+        return checkNotNull(c.contentResolver.insert(collection, values)) { "写真の保存先を作成できません" }
+    }
+
+    private fun verifyJpeg(file: File, recipe: Recipe) {
+        require(file.length() in 4..MAX_INPUT) { "現像結果のサイズが不正です" }
+        RandomAccessFile(file, "r").use {
+            it.seek(file.length() - 2)
+            check(it.readUnsignedShort() == 0xffd9) { "JPEGが途中で切れています" }
+        }
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, options)
+        val w = options.outWidth
+        val h = options.outHeight
+        val a = recipe.ratio.aspect(w >= h)
+        check(w > 0 && h > 0 && options.outMimeType == "image/jpeg" &&
+            kotlin.math.abs(w - h * a) <= 4f) { "JPEGの寸法を確認できません" }
+        val exif = ExifInterface(file)
+        check(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 0) == ExifInterface.ORIENTATION_NORMAL) {
+            "JPEGの向きを確認できません"
+        }
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 8
+        checkNotNull(BitmapFactory.decodeFile(file.path, options)) { "JPEGを読み戻せません" }.recycle()
+    }
+
+    private fun writeChecked(c: Context, uri: Uri, file: File) {
+        val hash = MessageDigest.getInstance("SHA-256")
+        val expected = file.inputStream().use { src ->
+            checkNotNull(c.contentResolver.openOutputStream(uri, "wt")).use { dest ->
+                java.security.DigestInputStream(src, hash).copyTo(dest, 65536)
+            }
+            hash.digest()
+        }
+        checkNotNull(c.contentResolver.openInputStream(uri)).use { src ->
+            val buffer = ByteArray(65536)
+            while (true) {
+                val n = src.read(buffer)
+                if (n < 0) break
+                hash.update(buffer, 0, n)
+            }
+        }
+        check(expected.contentEquals(hash.digest())) { "保存した写真の内容が一致しません" }
+    }
+
+    private fun resumeSave(c: Context, dir: File): String? {
+        var job = SaveRecord.read(dir)
+        fun checkpoint(next: SaveRecord) {
+            next.persist(dir)
+            job = next
+        }
+        val src = job.source(dir)
+        val output = File(dir, "developed.jpg")
+        val target = if (job.phase == SavePhase.DONE || job.phase == SavePhase.UNKNOWN) null
+            else row(c, dir.name, job.uri?.let(Uri::parse))
+        val step = nextStep(job.phase, target?.state ?: RowState.MISSING)
+        if (step == SaveStep.FREEZE) {
+            // Keep even uncertain inputs private. Do not recreate an externally removed JPEG.
+            checkpoint(job.copy(phase = SavePhase.UNKNOWN, warning = UNKNOWN))
+        } else if (step != SaveStep.FINISH) {
+            if (step == SaveStep.INSERT || step == SaveStep.WRITE) {
+                check(dir.usableSpace > 64 * MIB) { STORAGE }
+                require(listOfNotNull(src.jpeg, src.dng).all { it.length() in 1..MAX_INPUT }) {
+                    "撮影ファイルのサイズを確認できません"
+                }
+                if (!output.exists()) {
+                    val temp = File(dir, "developing.jpg")
+                    temp.delete()
+                    val result = try {
+                        Render.develop(src, temp, job.recipe)
+                    } catch (_: OutOfMemoryError) {
+                        error("現像に必要なメモリが不足しています")
+                    }
+                    verifyJpeg(temp, job.recipe)
+                    RandomAccessFile(temp, "rw").use { it.fd.sync() }
+                    val missingRaw = job.recipe.keepRaw && src.dng == null
+                    checkpoint(job.copy(usedRaw = result.usedRaw, warning = if (missingRaw)
+                        "RAWを取得できなかったため、JPEGのみ保存しました" else result.warning))
+                    check(temp.renameTo(output)) { STORAGE }
+                } else verifyJpeg(output, job.recipe)
+                val uri = target?.uri ?: insert(c, dir.name)
+                checkpoint(job.copy(phase = SavePhase.WRITING, uri = uri.toString()))
+                writeChecked(c, uri, output)
+                checkpoint(job.copy(phase = SavePhase.PUBLISHING))
+            }
+            val uri = Uri.parse(checkNotNull(job.uri))
+            val values = ContentValues().apply { put(M.IS_PENDING, 0) }
+            check(c.contentResolver.update(uri, values, null, null) == 1) { "写真を公開できません" }
+            check(row(c, dir.name, uri)?.state == RowState.PUBLISHED) { "写真の公開を確認できません" }
+        }
+        if (job.phase != SavePhase.UNKNOWN) {
+            checkpoint(job.copy(phase = SavePhase.DONE, uri = job.uri ?: target?.uri?.toString()))
+            val keep = src.dng?.takeIf { job.recipe.keepRaw }
+            dir.listFiles()?.filter { it.name != SaveRecord.RECORD && it != keep }?.forEach {
+                check(it.delete()) { "作業画像を整理できません" }
+            }
+        }
+        check(dir.renameTo(File(archive(c), dir.name))) { "保存の記録を整理できません" }
+        return job.warning
+    }
+
+    internal fun shots(context: Context): Sequence<Shot> =
+        archive(context).listFiles().orEmpty().sortedByDescending { it.name }.asSequence().mapNotNull { dir ->
+            runCatching {
+                val record = SaveRecord.read(dir)
+                val raw = record.source(dir).dng?.takeIf { record.recipe.keepRaw && it.isFile }
+                Shot(dir, record, raw)
+            }.getOrNull()
+        }
+
+    internal fun visible(context: Context, shot: Shot): Boolean = runCatching {
+        val uri = shot.uri ?: return false
+        val target = row(context, shot.id, uri) ?: return false
+        shot.record.phase == SavePhase.DONE && target.state == RowState.PUBLISHED && !target.trashed &&
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
+    }.getOrDefault(false)
+}
+
+internal fun thumb(c: Context, shot: Shot, size: Int): Bitmap? = try {
+    if (shot.uri == null || shot.record.phase != SavePhase.DONE) null else
+        c.contentResolver.loadThumbnail(checkNotNull(shot.uri), Size(size, size), null)
+} catch (_: Exception) { null }
+
+suspend fun latestThumb(context: Context): Bitmap? = Library.shots(context)
+    .take(16).firstNotNullOfOrNull { if (Library.visible(context, it)) thumb(context, it, 192) else null }

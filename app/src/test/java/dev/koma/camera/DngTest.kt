@@ -1,0 +1,138 @@
+package dev.koma.camera
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class DngTest {
+    // Two strips, an odd ActiveArea origin, a second crop, four distinct black
+    // levels and a non-neutral mosaic. In camera space this is 25% gray.
+    private fun fixture(
+        order: ByteOrder = ByteOrder.LITTLE_ENDIAN,
+        cfa: IntArray = intArrayOf(0, 1, 1, 2),
+        compression: Int = 1,
+        strip: Int = 1024,
+        unknownRequired: Boolean = false,
+        forward: Boolean = true
+    ): ByteArray {
+        val bytes = ByteArray(1024 + 16 * 14 * 2)
+        val b = ByteBuffer.wrap(bytes).order(order)
+        b.putShort(if (order == ByteOrder.LITTLE_ENDIAN) 0x4949 else 0x4d4d)
+        b.putShort(42).putInt(8)
+        b.position(10)
+        var next = 512
+        var tags = 0
+        fun tag(id: Int, type: Int, vararg values: Int) {
+            val size = when (type) { 1, 7 -> 1; 3 -> 2; else -> 4 }
+            b.putShort(id.toShort()).putShort(type.toShort()).putInt(values.size)
+            val end = b.position() + 4
+            if (size * values.size > 4) {
+                b.putInt(next)
+                b.position(next)
+                next += size * values.size
+            }
+            for (value in values) when (size) {
+                1 -> b.put(value.toByte())
+                2 -> b.putShort(value.toShort())
+                else -> b.putInt(value)
+            }
+            b.position(end)
+            tags++
+        }
+        fun floats(id: Int, vararg v: Float) = tag(id, 11, *IntArray(v.size) { v[it].toBits() })
+        tag(256, 4, 16)
+        tag(257, 4, 14)
+        tag(258, 3, 16)
+        tag(259, 3, compression)
+        tag(262, 3, 32803)
+        tag(273, 4, strip, 1248)
+        tag(274, 3, 6)
+        tag(278, 4, 7)
+        tag(279, 4, 224, 224)
+        tag(33421, 3, 2, 2)
+        tag(33422, 1, *cfa)
+        tag(50706, 1, 1, 4, 0, 0)
+        tag(50713, 3, 2, 2)
+        tag(50714, 3, 64, 68, 72, 76)
+        tag(50717, 4, 4160)
+        tag(50719, 4, 2, 2)
+        tag(50720, 4, 10, 8)
+        floats(50721, 0.5f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0.25f)
+        floats(50728, 0.5f, 1f, 0.25f)
+        tag(50829, 4, 1, 1, 13, 15)
+        if (forward) floats(50964, 0.436f, 0.385f, 0.143f, 0.222f, 0.717f, 0.061f, 0.014f, 0.097f, 0.714f)
+        if (unknownRequired) tag(51009, 7, 0,0,0,1, 0,0,0,100, 1,3,0,0, 0,0,0,0, 0,0,0,0)
+        b.putShort(8, tags.toShort())
+        b.position(1024)
+        for (y in 0 until 14) for (x in 0 until 16) {
+            val k = ((y - 1) and 1) * 2 + ((x - 1) and 1)
+            val black = 64 + 4 * k
+            val code = black + (4160 - black) * intArrayOf(2, 4, 1)[cfa[k]] / 16
+            b.putShort(code.toShort())
+        }
+        return bytes
+    }
+
+    private fun parse(bytes: ByteArray, inspect: (Dng) -> Unit = {}) {
+        val file = File.createTempFile("bayer", ".dng")
+        try {
+            file.writeBytes(bytes)
+            RandomAccessFile(file, "r").use { inspect(Dng(it)) }
+            assertArrayEquals(bytes, file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun allBayerOrdersAndEndianVariantsPreserveNeutral() {
+        val patterns = listOf(intArrayOf(0,1,1,2), intArrayOf(2,1,1,0), intArrayOf(1,0,2,1), intArrayOf(1,2,0,1))
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            for (pattern in patterns) for (forward in listOf(true, false)) {
+                parse(fixture(order, pattern, forward = forward)) { dng ->
+                    assertEquals(6, dng.orientation)
+                    assertEquals(Area(3, 3, 10, 8), dng.crop)
+                    for (area in listOf(dng.crop, dng.active)) {
+                        val reader = DngBayer(dng, area)
+                        val row = FloatArray(3 * area.width)
+                        for (y in 0 until area.height) {
+                            if (y < area.height / 2) {
+                                val preview = FloatArray(area.width / 2 * 3)
+                                reader.preview(y, preview)
+                                for (value in preview) assertEquals(0.25f, value, 0.004f)
+                            }
+                            reader.read(y, row)
+                            for (value in row) assertEquals(0.25f, value, 0.004f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun rejectsInvalidAndUnsupportedData() {
+        val bad = listOf(
+            fixture(compression = 7), fixture(strip = -1), fixture(strip = Int.MAX_VALUE),
+            fixture(cfa = intArrayOf(1, 1, 1, 2)), fixture().copyOf(1471),
+            fixture().copyOf(34), fixture(unknownRequired = true)
+        )
+        bad.forEach { bytes -> assertThrows(IllegalArgumentException::class.java) { parse(bytes) } }
+    }
+
+    @Test fun gainMapUsesBilinearInterpolationOnItsOwnColorPlane() {
+        val data = ByteBuffer.allocate(92)
+        for (v in intArrayOf(0,0,4,4,0,1,2,2,2,2)) data.putInt(v)
+        data.putDouble(1.0).putDouble(1.0).putDouble(0.0).putDouble(0.0).putInt(1)
+        data.putFloat(1f).putFloat(2f).putFloat(3f).putFloat(4f)
+        data.rewind()
+        val map = GainMap(data)
+        val row = FloatArray(4) { 1f }
+        val active = Area(0, 0, 4, 4)
+        map.correct(row, 1, 0, active)
+        assertArrayEquals(floatArrayOf(1f, 1f, 1f, 1f), row, 0.00001f)
+        map.correct(row, 2, 0, active)
+        assertArrayEquals(floatArrayOf(2.375f, 1f, 2.875f, 1f), row, 0.00001f)
+    }
+}
