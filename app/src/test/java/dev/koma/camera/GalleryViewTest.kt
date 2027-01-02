@@ -3,9 +3,11 @@ package dev.koma.camera
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Looper
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.MotionEvent
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -43,7 +45,7 @@ class GalleryViewTest {
                 activity.setContentView(view)
                 view.setContent {
                     MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = Mint, onPrimary = Color(0xff122520))) {
-                        Surface(Modifier.fillMaxSize(), color = GalleryBlack, content = content)
+                        Surface(Modifier.fillMaxSize(), color = GalleryBlack, contentColor = Color.White, content = content)
                     }
                 }
                 settle()
@@ -59,18 +61,21 @@ class GalleryViewTest {
                     image.recycle()
                 }
             }
-            val density = activity.resources.displayMetrics.density
-            fun ComposeView.tap(x: Float, fromBottomDp: Int) {
-                val start = SystemClock.uptimeMillis()
-                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x,
-                        height - fromBottomDp * density, 0)
-                    event.source = InputDevice.SOURCE_TOUCHSCREEN
-                    dispatchTouchEvent(event)
-                    event.recycle()
-                    main.idleFor(Duration.ofMillis(16))
+            // Resolve the merged button by its accessible name. Raw MotionEvent
+            // coordinates in an unhosted Robolectric view are not window positions.
+            fun ComposeView.activate(label: String): Boolean {
+                val root = (getChildAt(0) as RootForTest).semanticsOwner.rootSemanticsNode
+                fun find(node: SemanticsNode): SemanticsNode? {
+                    val config = node.config
+                    if (config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+                        config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true) return node
+                    return node.children.firstNotNullOfOrNull { find(it) }
                 }
+                val button = find(root) ?: error("Missing button: $label")
+                if (button.config.contains(SemanticsProperties.Disabled)) return false
+                val handled = button.config[SemanticsActions.OnClick].action?.invoke() == true
                 settle()
+                return handled
             }
 
             val imports = mutableListOf<String>()
@@ -80,16 +85,15 @@ class GalleryViewTest {
                     onDelete = {}, onPick = { imports.add("gallery") }, onFiles = { imports.add("files") },
                     onRetry = {})
             }
-            val fab = grid.width - 44 * density
             grid.snapshot("gallery")
-            grid.tap(fab, 44)
+            assertTrue(grid.activate("写真を取り込む"))
             grid.snapshot("gallery-open")
             activity.onBackPressedDispatcher.onBackPressed()
             settle()
-            grid.tap(fab, 44)
-            grid.tap(grid.width - 72 * density, 101)
-            grid.tap(fab, 44)
-            grid.tap(grid.width - 72 * density, 159)
+            assertTrue(grid.activate("写真を取り込む"))
+            assertTrue(grid.activate("ギャラリー"))
+            assertTrue(grid.activate("写真を取り込む"))
+            assertTrue(grid.activate("ファイル"))
             assertEquals(listOf("gallery", "files"), imports)
 
             // Only an in-memory record and the synthetic RAW fixture are needed.
@@ -107,13 +111,14 @@ class GalleryViewTest {
                         onSave = { _, overwrite -> saves.add(overwrite) })
                 }
                 // The preview is rendered on Dispatchers.Default, outside the virtual clock.
-                for (attempt in 1..40) {
-                    editor.tap(editor.width * .25f, 36)
+                for (attempt in 1..120) {
+                    settle()
+                    editor.activate("上書き保存")
                     if (saves.isNotEmpty()) break
                     Thread.sleep(25)
                 }
                 editor.snapshot("editor")
-                editor.tap(editor.width * .75f, 36)
+                assertTrue(editor.activate("別で保存"))
                 assertEquals(listOf(true, false), saves)
             } finally {
                 raw.delete()
