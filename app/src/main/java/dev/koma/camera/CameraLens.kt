@@ -23,6 +23,13 @@ internal data class Controls(
     val flash: Flash = Flash.OFF
 )
 
+internal fun dngSize(
+    sizes: List<Pair<Int, Int>>, preCorrection: Pair<Int, Int>?, pixelArray: Pair<Int, Int>?
+): Pair<Int, Int>? = listOfNotNull(preCorrection, pixelArray).firstOrNull { size ->
+    val (w, h) = size
+    size in sizes && w in 8..16384 && h in 8..16384 && w.toLong() * h <= 100_000_000
+}
+
 /** The selected angle and the camera supplying the buffers need not be the same. */
 internal data class CameraRoute(
     val target: CameraLens,
@@ -88,10 +95,21 @@ internal class CameraLens(
             sizes.filter { it.width <= 1920 && it.height <= 1080 }.ifEmpty { sizes }
         }
         .minBy { abs(it.aspect() - jpeg.aspect()) }
-    val raw = if (C.REQUEST_AVAILABLE_CAPABILITIES_RAW in
-        (info[C.REQUEST_AVAILABLE_CAPABILITIES] ?: intArrayOf())) {
-        chooseSize(ImageFormat.RAW_SENSOR, 20_500_000)
-    } else null
+    val raw: Size? = runCatching {
+        if (C.REQUEST_AVAILABLE_CAPABILITIES_RAW !in
+            (info[C.REQUEST_AVAILABLE_CAPABILITIES] ?: intArrayOf())) return@runCatching null
+        // DngCreator checks these dimensions in native code. An arbitrary
+        // binned RAW_SENSOR size may be advertised but unusable as a DNG.
+        val active = info[C.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE]
+        val pixel = info[C.SENSOR_INFO_PIXEL_ARRAY_SIZE]
+        val candidates = map.getOutputSizes(ImageFormat.RAW_SENSOR).orEmpty()
+        val exact = dngSize(
+            candidates.map { it.width to it.height },
+            active?.let { it.width() to it.height() },
+            pixel?.let { it.width to it.height }
+        )
+        candidates.firstOrNull { (it.width to it.height) == exact }
+    }.getOrNull()
 
     val active = info[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: Rect(0, 0, jpeg.width, jpeg.height)
     private val parentArea = parent[C.SENSOR_INFO_ACTIVE_ARRAY_SIZE] ?: active
@@ -120,10 +138,7 @@ internal class CameraLens(
         }
     }.getOrNull()
 
-    fun route(lenses: List<CameraLens>, rawEnabled: Boolean): CameraRoute {
-        // RAW_SENSOR is tied to a specific sensor. A logical zoom may be digital,
-        // optical, or a combination decided by the HAL for each exposure.
-        if (rawEnabled) return CameraRoute(this, withRaw = raw != null)
+    fun jpegRoute(lenses: List<CameraLens>): CameraRoute {
         for (camera in lenses) {
             val ratio = camera.zoom?.ratioFor(deviceId, physicalId, equivalent) ?: continue
             return CameraRoute(this, camera, ratio)
@@ -170,11 +185,10 @@ internal class CameraLens(
                         .getOrNull()?.let(found::add)
                 }
             }
-            // Exclude depth/IR streams without JPEG, and avoid duplicate buttons for the
-            // same angle of view. Prefer an independently openable device to a hidden child.
-            return found.sortedWith(compareBy<CameraLens> { it.physicalId != null }
-                .thenBy { it.raw == null }.thenBy { it.zoom == null })
-                .distinctBy { it.lens.mm }.sortedBy { it.lens.mm }
+            // Prefer a RAW-capable sensor for each button. Keep its logical parent
+            // available for JPEG fallback even if both report the same focal length.
+            return found.sortedWith(compareBy<CameraLens> { it.lens.mm }
+                .thenBy { it.raw == null }.thenBy { it.physicalId != null }.thenBy { it.zoom == null })
         }
     }
 }

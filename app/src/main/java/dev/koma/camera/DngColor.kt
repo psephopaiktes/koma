@@ -64,7 +64,9 @@ internal class DngColor(read: (Int, Int) -> DoubleArray?) {
     val matrix: FloatArray
 
     init {
-        val neutral = requireNotNull(read(50728, 3)).also { require(it.all { n -> n in 0.001..10.0 }) }
+        // Camera2 writes the reported neutral as-is. It describes ratios: changing the
+        // common scale cannot change the white balance. Bound the actual gains below.
+        val neutral = requireNotNull(read(50728, 3)).also { require(it.all { n -> n.isFinite() && n > 0.0 }) }
         val max = neutral.max()
         val white = DoubleArray(3) { neutral[it] / max }
         balance = FloatArray(3) { (1 / white[it]).toFloat().also { gain -> require(gain <= 32) } }
@@ -80,16 +82,25 @@ internal class DngColor(read: (Int, Int) -> DoubleArray?) {
         }
         val first = profile(50721)
         val second = profile(50722)
-        val cm1 = requireNotNull(first ?: second) { "有効な色変換行列がありません" }
+        val forward1 = profile(50964)
+        val forward2 = profile(50965)
+        val cm1 = first ?: second
         val cm2 = if (first != null) second else null
-        val cal1 = profile(if (first != null) 50723 else 50724) ?: identity
+        // A single ForwardMatrix already maps white-balanced camera RGB to XYZ D50.
+        // It needs its matching calibration, but no inverse ColorMatrix. With two
+        // different profiles we cannot infer the illuminant without a ColorMatrix.
+        if (cm1 == null) require((forward1 == null) != (forward2 == null)) {
+            "有効な色変換行列を特定できません"
+        }
+        val useFirst = first != null || (cm1 == null && forward1 != null)
+        val cal1 = profile(if (useFirst) 50723 else 50724) ?: identity
         val cal2 = if (cm2 != null) profile(50724) ?: identity else null
-        val fm1 = profile(if (first != null) 50964 else 50965)
-        val fm2 = if (cm2 != null) profile(50965) else null
+        val fm1 = if (useFirst) forward1 else forward2
+        val fm2 = if (cm2 != null) forward2 else null
         val t1 = temperature(read(50778, 1)?.first())
         val t2 = temperature(read(50779, 1)?.first())
         fun calibration(k: Double) = analog * cal1.blend(cal2, k)
-        fun toXyz(k: Double) = (calibration(k) * cm1.blend(cm2, k)).inverse()
+        fun toXyz(k: Double) = (calibration(k) * requireNotNull(cm1).blend(cm2, k)).inverse()
 
         // Recover the illuminant from the as-shot white and blend in reciprocal kelvin.
         var weight = 0.0

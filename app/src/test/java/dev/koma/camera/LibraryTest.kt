@@ -58,6 +58,25 @@ class LibraryTest {
         assertEquals(armed, SaveRecord.read(dir))
     }
 
+    @Test fun recoveryKeepsBothInputsForDevelopmentEvenWhenRetentionIsOff() {
+        val dir = tmp.newFolder()
+        val recipe = Recipe(Look.SNAP, Ratio.FILM, keepRaw = false)
+        SaveRecord(recipe, null, null).persist(dir, SaveRecord.REQUEST)
+        val jpeg = File(dir, "capture.jpg").apply { writeText("jpeg") }
+        val dng = File(dir, "capture.dng").apply { writeText("dng") }
+        assertTrue(SaveRecord.restoreCapture(dir))
+        val restored = SaveRecord.read(dir)
+        assertFalse(restored.recipe.keepRaw)
+        assertEquals(Source(jpeg, dng), restored.developmentSource(dir))
+        assertTrue(jpeg.delete())
+        assertEquals(Source(null, dng), restored.developmentSource(dir))
+        jpeg.writeText("jpeg")
+        dng.writeBytes(byteArrayOf())
+        assertEquals(Source(jpeg, null), restored.developmentSource(dir))
+        assertTrue(jpeg.delete())
+        assertThrows(IllegalArgumentException::class.java) { restored.developmentSource(dir) }
+    }
+
     @Test fun unknownProviderSizeCannotOverrunLimit() {
         val original = ByteArray(200_010) { it.toByte() }
         val exact = ByteArrayOutputStream()

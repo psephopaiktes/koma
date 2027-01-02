@@ -126,11 +126,14 @@ private fun ModeBar(ui: FinderUi) {
 
 @Composable
 private fun RawSwitch(ui: FinderUi) {
-    val checked = ui.model.raw
+    val checked = ui.model.keepRaw
     val enabled = !ui.frozen && ui.state.ready && (ui.state.raw || checked)
     val unavailable = checked && ui.state.ready && !ui.state.raw
     Row(Modifier.panel().toggleable(checked, enabled, role = Role.Switch, onValueChange = ui::changeRaw)
-        .semantics { if (unavailable) stateDescription = "このレンズはRAW非対応、JPEGのみ" }
+        .semantics {
+            contentDescription = "RAW原本を保管"
+            if (unavailable) stateDescription = "このレンズはRAW非対応、JPEGのみ"
+        }
         .padding(start = 16.dp, end = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("RAW", color = if (enabled && !unavailable) Color.White else Color.LightGray,
             textDecoration = if (unavailable) TextDecoration.LineThrough else TextDecoration.None,
@@ -151,7 +154,7 @@ private fun FlashControl(ui: FinderUi) {
         Flash.AUTO -> R.drawable.ic_flash_auto to "フラッシュ 自動"
         Flash.ON -> R.drawable.ic_flash_on to "フラッシュ オン"
     }
-    val enabled = !ui.frozen && ui.state.ready && !ui.model.raw && ui.state.flash
+    val enabled = !ui.frozen && ui.state.ready && ui.state.flash
     val color = when {
         !enabled -> Color.Gray
         ui.flash == Flash.ON || (ui.flash == Flash.AUTO && ui.state.dark) -> Peach
@@ -274,7 +277,7 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
         }
     }
     val info = buildList {
-        if (!ui.expanded && ui.model.raw) add(if (ui.state.ready && !ui.state.raw) "JPEG" else "RAW")
+        if (!ui.expanded && ui.model.keepRaw) add(if (ui.state.ready && !ui.state.raw) "JPEG" else "RAW")
         if (!ui.snap && ui.crop > 1.01f) add(String.format(Locale.US, "クロップ %.1f×", ui.crop))
         if (ui.exposure != 0f) add(String.format(Locale.US, "%+.1f EV", ui.exposure))
     }

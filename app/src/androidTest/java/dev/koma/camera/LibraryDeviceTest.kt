@@ -13,6 +13,75 @@ import org.junit.Test
 
 /** Only touches rows and files for the UUID allocated by this test. */
 class LibraryDeviceTest {
+    @Test fun rawSwitchChangesOnlyRetentionAfterPublishingOneDevelopedJpeg() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val resolver = context.contentResolver
+        val images = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val original = BayerFixture.bytes()
+        for (retain in listOf(false, true)) {
+            val recipe = Recipe(Look.CAMERA, Ratio.SENSOR, keepRaw = retain)
+            val dir = Library.prepare(context, recipe)
+            val saved = File(context.noBackupFilesDir, "shots/${dir.name}")
+            val dng = File(dir, "capture.dng")
+            val jpeg = File(dir, "capture.jpg")
+            try {
+                // A solid, landscape JPEG cannot produce the rotated dark/light split of the DNG.
+                val flat = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+                flat.eraseColor(0xff808080.toInt())
+                jpeg.outputStream().use { assertTrue(flat.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+                flat.recycle()
+                dng.writeBytes(original)
+                val source = Source(jpeg, dng)
+                if (!retain) {
+                    // Simulate an interrupted write before publication. Both inputs must survive it.
+                    val blocked = File(dir, "developing.jpg")
+                    assertTrue(blocked.mkdir())
+                    File(blocked, "busy").writeText("occupied")
+                    assertThrows(IllegalStateException::class.java) { Library.finish(context, dir, source, recipe) }
+                    assertArrayEquals(original, dng.readBytes())
+                    assertTrue(jpeg.isFile)
+                    assertTrue(blocked.deleteRecursively())
+                }
+                Library.finish(context, dir, source, recipe)
+                val shot = Library.shots(context).single { it.id == dir.name }
+                assertTrue(Library.visible(context, shot))
+                assertTrue(shot.record.usedRaw)
+                assertNull(shot.record.warning)
+                assertNull(shot.record.jpeg)
+                assertEquals(retain, shot.record.recipe.keepRaw)
+                assertFalse(dir.exists())
+                val expected = if (retain) setOf(SaveRecord.RECORD, dng.name) else setOf(SaveRecord.RECORD)
+                assertEquals(expected, saved.list()?.toSet())
+                if (retain) assertArrayEquals(original, checkNotNull(shot.raw).readBytes())
+                else {
+                    assertNull(shot.record.dng)
+                    assertNull(shot.raw)
+                }
+                checkNotNull(resolver.query(images, arrayOf("_display_name", "mime_type"),
+                    "_display_name LIKE ?", arrayOf("%${dir.name}%"), null)).use {
+                    assertEquals(1, it.count)
+                    assertTrue(it.moveToFirst())
+                    assertEquals("KOMA_${dir.name}.jpg", it.getString(0))
+                    assertEquals("image/jpeg", it.getString(1))
+                }
+                val bitmap = checkNotNull(resolver.openInputStream(checkNotNull(shot.uri))).use {
+                    checkNotNull(BitmapFactory.decodeStream(it))
+                }
+                assertEquals(48, bitmap.width)
+                assertEquals(64, bitmap.height)
+                assertTrue((bitmap.getPixel(20, 56) and 255) - (bitmap.getPixel(20, 8) and 255) > 75)
+                bitmap.recycle()
+            } finally {
+                val current = if (saved.isDirectory) saved else dir
+                val uri = runCatching { SaveRecord.read(current).uri?.let(Uri::parse) }.getOrNull()
+                if (uri != null) resolver.delete(uri, null, null)
+                Library.cancel(dir)
+                saved.deleteRecursively()
+                dir.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun publishOneUprightJpegThenLoseRowDuringCrashRecovery() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val resolver = context.contentResolver

@@ -9,13 +9,11 @@ import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.os.Handler
+import android.util.Log
 import android.view.Surface
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
-
-internal fun Recipe.captureRaw(flash: Flash, available: Boolean) =
-    keepRaw && available && flash == Flash.OFF
 
 /**
  * Single shot, serialized on the camera thread. A buffer may arrive before its result,
@@ -127,11 +125,25 @@ internal class CameraShot(
         val raw = pending.firstOrNull { it.format == ImageFormat.RAW_SENSOR && matches(it) }
         val jpgFile = jpeg?.let { write("capture.jpg") { file -> saveJpeg(file, it) } }
         val rawFile = if (raw != null && metadata() != null) write("capture.dng") { file ->
-            DngCreator(lens.info, requireNotNull(metadata())).use { dng ->
-                dng.setOrientation(orientation())
-                FileOutputStream(file).use { dng.writeImage(it, raw) }
+            try {
+                DngCreator(lens.info, requireNotNull(metadata())).use { dng ->
+                    dng.setOrientation(orientation())
+                    FileOutputStream(file).use { dng.writeImage(it, raw) }
+                }
+            } catch (e: AssertionError) {
+                // Native DngCreator reports some HAL metadata mismatches this way.
+                throw java.io.IOException("RAWの撮影情報を読み取れません", e)
             }
         } else null
+        if (rawSurface != null && rawFile == null) {
+            val reason = when {
+                rawLost -> "stream rejected or buffer lost"
+                raw == null -> "missing matching sensor buffer"
+                metadata() == null -> "missing sensor metadata"
+                else -> "DNG write failed"
+            }
+            Log.w("KOMA", "RAW: $reason")
+        }
         pending.forEach { it.close() }
         pending.clear()
         val outcome = if (jpgFile == null && rawFile == null) {

@@ -35,6 +35,17 @@ internal data class SaveRecord(
 ) {
     fun source(dir: File) = Source(jpeg?.let { File(dir, it) }, dng?.let { File(dir, it) })
 
+    /** On recovery either completed input may still be usable. Retention never selects the renderer. */
+    fun developmentSource(dir: File): Source {
+        fun available(name: String?) = name?.let { File(dir, it) }?.takeIf { it.isFile && it.length() > 0 }
+        val inputs = Source(available(jpeg), available(dng))
+        val files = listOfNotNull(inputs.jpeg, inputs.dng)
+        require(files.isNotEmpty() && files.all { it.length() <= MAX_INPUT }) {
+            "撮影ファイルのサイズを確認できません"
+        }
+        return inputs
+    }
+
     /** The previous checkpoint remains readable until the new one has been synced. */
     fun persist(dir: File, name: String = RECORD) {
         val props = Properties().apply {

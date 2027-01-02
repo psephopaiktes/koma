@@ -29,6 +29,7 @@ internal data class Shot(val dir: File, val record: SaveRecord, val raw: File?) 
 private const val MIB = 1024L * 1024L
 private const val PATH = "Pictures/KOMA/"
 private const val UNKNOWN = "JPEGの公開状態を確認できないため、自動保存を停止しました"
+private const val MISSING_RAW = "RAWを取得できなかったため、JPEGのみ保存しました"
 private const val STORAGE = "空き容量を増やしてから保存を再試行してください"
 private val collection get() = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
 
@@ -216,7 +217,6 @@ object Library {
             next.persist(dir)
             job = next
         }
-        val src = job.source(dir)
         val output = File(dir, "developed.jpg")
         val target = if (job.phase == SavePhase.DONE || job.phase == SavePhase.UNKNOWN) null
             else row(c, dir.name, job.uri?.let(Uri::parse))
@@ -227,10 +227,8 @@ object Library {
         } else if (step != SaveStep.FINISH) {
             if (step == SaveStep.INSERT || step == SaveStep.WRITE) {
                 check(dir.usableSpace > 64 * MIB) { STORAGE }
-                require(listOfNotNull(src.jpeg, src.dng).all { it.length() in 1..MAX_INPUT }) {
-                    "撮影ファイルのサイズを確認できません"
-                }
                 if (!output.exists()) {
+                    val src = job.developmentSource(dir)
                     val temp = File(dir, "developing.jpg")
                     temp.delete()
                     val result = try {
@@ -240,9 +238,7 @@ object Library {
                     }
                     verifyJpeg(temp, job.recipe)
                     RandomAccessFile(temp, "rw").use { it.fd.sync() }
-                    val missingRaw = job.recipe.keepRaw && src.dng == null
-                    checkpoint(job.copy(usedRaw = result.usedRaw, warning = if (missingRaw)
-                        "RAWを取得できなかったため、JPEGのみ保存しました" else result.warning))
+                    checkpoint(job.copy(usedRaw = result.usedRaw, warning = result.warning))
                     check(temp.renameTo(output)) { STORAGE }
                 } else verifyJpeg(output, job.recipe)
                 val uri = target?.uri ?: insert(c, dir.name)
@@ -256,8 +252,14 @@ object Library {
             check(row(c, dir.name, uri)?.state == RowState.PUBLISHED) { "写真の公開を確認できません" }
         }
         if (job.phase != SavePhase.UNKNOWN) {
-            checkpoint(job.copy(phase = SavePhase.DONE, uri = job.uri ?: target?.uri?.toString()))
-            val keep = src.dng?.takeIf { job.recipe.keepRaw }
+            // Only a confirmed JPEG permits discarding working inputs. Keep usedRaw
+            // independently of the retained file, including after a crash during cleanup.
+            val keep = job.source(dir).dng?.takeIf { job.recipe.keepRaw && it.isFile && it.length() > 0 }
+            checkpoint(job.copy(
+                phase = SavePhase.DONE, uri = job.uri ?: target?.uri?.toString(),
+                jpeg = null, dng = keep?.name,
+                warning = if (job.recipe.keepRaw && keep == null) MISSING_RAW else job.warning
+            ))
             dir.listFiles()?.filter { it.name != SaveRecord.RECORD && it != keep }?.forEach {
                 check(it.delete()) { "作業画像を整理できません" }
             }

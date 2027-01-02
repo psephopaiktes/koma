@@ -31,15 +31,13 @@ class CameraRouteTest {
         assertTrue(zoomApplied(1f, 1f))
     }
 
-    @Test fun onlyExplicitRawShotsWithoutFlashRequestADng() {
-        for (look in Look.entries) {
-            val jpeg = Recipe(look, Ratio.SENSOR, keepRaw = false)
-            val raw = jpeg.copy(keepRaw = true)
-            for (flash in Flash.entries) {
-                assertFalse(jpeg.captureRaw(flash, true))
-                assertFalse(raw.captureRaw(flash, false))
-                assertEquals(flash == Flash.OFF, raw.captureRaw(flash, true))
-            }
-        }
+    @Test fun useADngCreatorCompatibleSizeEvenWhenABinnedSizeIsAlsoAdvertised() {
+        val binned = 4096 to 3072
+        val active = 8192 to 6144
+        val full = 8224 to 6176
+        assertEquals(active, dngSize(listOf(binned, full, active), active, full))
+        assertEquals(full, dngSize(listOf(binned, full), active, full))
+        assertNull(dngSize(listOf(binned), active, full))
+        assertNull(dngSize(listOf(16000 to 12000), null, 16000 to 12000))
     }
 }

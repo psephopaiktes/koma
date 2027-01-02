@@ -17,7 +17,8 @@ class DngTest {
         strip: Int = 1024,
         unknownRequired: Boolean = false,
         forward: Boolean = true,
-        opcodes: ByteArray? = null
+        opcodes: ByteArray? = null,
+        scaledNeutral: Boolean = false
     ): ByteArray {
         val bytes = ByteArray(1024 + 16 * 14 * 2)
         val b = ByteBuffer.wrap(bytes).order(order)
@@ -28,7 +29,8 @@ class DngTest {
         var tags = 0
         fun tag(id: Int, type: Int, vararg values: Int) {
             val size = when (type) { 1, 7 -> 1; 3 -> 2; else -> 4 }
-            b.putShort(id.toShort()).putShort(type.toShort()).putInt(values.size)
+            val count = if (type == 5 || type == 10) values.size / 2 else values.size
+            b.putShort(id.toShort()).putShort(type.toShort()).putInt(count)
             val end = b.position() + 4
             if (size * values.size > 4) {
                 b.putInt(next)
@@ -62,7 +64,8 @@ class DngTest {
         tag(50719, 4, 2, 2)
         tag(50720, 4, 10, 8)
         floats(50721, 0.5f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0.25f)
-        floats(50728, 0.5f, 1f, 0.25f)
+        if (scaledNeutral) tag(50728, 5, 512, 1, 1024, 1, 256, 1)
+        else floats(50728, 0.5f, 1f, 0.25f)
         tag(50829, 4, 1, 1, 13, 15)
         if (forward) floats(50964, 0.436f, 0.385f, 0.143f, 0.222f, 0.717f, 0.061f, 0.014f, 0.097f, 0.714f)
         if (unknownRequired) tag(51009, 7, 0,0,0,1, 0,0,0,100, 1,3,0,0, 0,0,0,0, 0,0,0,0)
@@ -143,6 +146,38 @@ class DngTest {
         assertArrayEquals(expected.matrix, second.matrix, 1e-6f)
         assertThrows(IllegalArgumentException::class.java) { convert(50721 to zero, 50722 to zero) }
         assertThrows(IllegalArgumentException::class.java) { convert(50721 to color, 50728 to DoubleArray(3)) }
+    }
+
+    @Test fun cameraNeutralIsARatioIndependentOfItsScale() {
+        parse(fixture(scaledNeutral = true)) { dng ->
+            assertArrayEquals(floatArrayOf(2f, 1f, 4f), dng.color.balance, 0f)
+            val row = FloatArray(dng.crop.width * 3)
+            DngBayer(dng, dng.crop).read(0, row)
+            for (value in row) assertEquals(0.25f, value, 0.004f)
+        }
+    }
+
+    @Test fun aSingleUsableForwardProfileCanTransformWhiteBalancedPixelsWithoutAnInverseColorMatrix() {
+        val forward = doubleArrayOf(0.436,0.385,0.143, 0.222,0.717,0.061, 0.014,0.097,0.714)
+        val calibration = doubleArrayOf(1.0,0.05,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0)
+        val color = doubleArrayOf(0.5,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,0.25)
+        fun convert(vararg tags: Pair<Int, DoubleArray>): DngColor {
+            val values = mapOf(50728 to doubleArrayOf(0.5,1.0,0.25), *tags)
+            return DngColor { tag, _ -> values[tag] }
+        }
+        val expected = convert(50721 to color, 50723 to calibration, 50964 to forward)
+        for (index in 0..1) {
+            val actual = convert(50721 to DoubleArray(9), 50722 to DoubleArray(9),
+                (50723 + index) to calibration, (50964 + index) to forward)
+            assertArrayEquals(expected.matrix, actual.matrix, 1e-6f)
+        }
+        // Never choose between two different profiles by guessing the illuminant.
+        assertThrows(IllegalArgumentException::class.java) {
+            convert(50964 to forward, 50965 to calibration)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            convert(50964 to forward, 50728 to doubleArrayOf(10.0, 0.001, 10.0))
+        }
     }
 
     @Test fun camera2MapsAreRelativeToActiveAreaAndOptionalAsASet() {

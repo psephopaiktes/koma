@@ -71,19 +71,31 @@ class DeckTest {
             }
             val icon = activity.getDrawable(R.mipmap.ic_launcher) as AdaptiveIconDrawable
             assertNotNull(icon.monochrome)
-            assertFalse(model.raw)
+            assertFalse(model.keepRaw)
             ui.flash = Flash.AUTO
             inspect("camera")
+            val before = ui.recipe()
+            assertFalse(before.keepRaw)
+            ui.target = androidx.compose.ui.geometry.Offset(.35f, .6f)
+            val focus = ui.target
+            val session = ui.state
             ui.changeRaw(true)
-            assertEquals(Flash.OFF, ui.flash)
-            assertTrue(ui.rawActive)
+            assertEquals(Flash.AUTO, ui.flash)
+            assertEquals(focus, ui.target)
+            assertSame(session, ui.state)
+            assertEquals(before.copy(keepRaw = true), ui.recipe())
+            assertTrue(ui.retainOriginal)
             ui.choose(Ratio.PRINT)
             ui.switch(Look.SNAP)
             assertEquals(Ratio.FILM,ui.ratio)
-            assertTrue(ui.rawActive)
+            assertTrue(ui.retainOriginal)
             inspect("snap")
             ui.choose(Ratio.WIDE)
+            val retained = ui.recipe()
             ui.changeRaw(false)
+            assertTrue(retained.keepRaw)
+            assertEquals(retained.copy(keepRaw = false), ui.recipe())
+            assertTrue(ui.state.raw)
             ui.toggle()
             inspect("folded")
             ui.switch(Look.CAMERA)
@@ -118,23 +130,23 @@ class DeckTest {
             assertFalse(ui.state.ready)
             ui.switch(Look.CAMERA, other.id)
             ui.updateCamera(ready.copy(lens = other, raw = false))
-            assertFalse(ui.rawActive)
-            assertTrue(model.raw)
+            assertFalse(ui.retainOriginal)
+            assertTrue(model.keepRaw)
             assertTrue(model.notice.orEmpty().contains("JPEG"))
             ui.switch(Look.CAMERA, one.id)
             ui.updateCamera(ready)
-            assertTrue(ui.rawActive)
+            assertTrue(ui.retainOriginal)
             model.gallery = true
             main.idleFor(Duration.ofMillis(300))
             model.gallery = false
             main.idleFor(Duration.ofMillis(300))
-            assertTrue(FinderUi(model).apply { updateCamera(ready) }.rawActive)
-            assertEquals(Render.JPEG_FALLBACK, model.captureNotice(Render.JPEG_FALLBACK))
-            assertNull(model.captureNotice(Render.JPEG_FALLBACK))
+            assertTrue(FinderUi(model).apply { updateCamera(ready) }.retainOriginal)
+            assertEquals(Render.JPEG_FALLBACK, model.captureNotice("${Render.JPEG_FALLBACK}（DNG読込・34）"))
+            assertNull(model.captureNotice("${Render.JPEG_FALLBACK}（色変換・56）"))
             assertNotNull(model.captureNotice("RAWを取得できません"))
         }
         Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().use {
-            assertFalse(ViewModelProvider(it.get())[ShootModel::class.java].raw)
+            assertFalse(ViewModelProvider(it.get())[ShootModel::class.java].keepRaw)
         }
     }
 }

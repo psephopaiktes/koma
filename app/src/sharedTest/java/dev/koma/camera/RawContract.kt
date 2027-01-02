@@ -9,10 +9,10 @@ import java.nio.ByteOrder
 import org.junit.Assert.*
 import org.junit.Test
 
-abstract class RawContract {
+internal object BayerFixture {
     // A DngCreator-style 16-bit Bayer strip. JPEG previews cannot
     // substitute for the mosaic: the only image in this fixture is the raw strip.
-    private fun fixture(badOptionalProfile: Boolean = false): ByteArray {
+    fun bytes(badOptionalProfile: Boolean = false): ByteArray {
         val pixelStart = 2048
         val bytes = ByteArray(pixelStart + 64 * 48 * 2)
         val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -85,13 +85,44 @@ abstract class RawContract {
         }
         return bytes
     }
+}
+
+abstract class RawContract {
+    @Test fun retentionCannotChangeRawDevelopmentInEitherLook() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "retention").toFile()
+        try {
+            val original = BayerFixture.bytes(badOptionalProfile = true)
+            val file = File(dir, "capture.dng").apply { writeBytes(original) }
+            val jpeg = File(dir, "capture.jpg")
+            // A completely different image would be produced if either path used the JPEG.
+            val blank = android.graphics.Bitmap.createBitmap(64, 48, android.graphics.Bitmap.Config.ARGB_8888)
+            jpeg.outputStream().use { assertTrue(blank.compress(android.graphics.Bitmap.CompressFormat.JPEG, 96, it)) }
+            blank.recycle()
+            for (look in Look.entries) {
+                val rendered = listOf(false, true).map { retain ->
+                    val output = File(dir, "out-$retain.jpg")
+                    val result = Render.develop(Source(jpeg, file), output,
+                        Recipe(look, Ratio.FILM, keepRaw = retain))
+                    assertTrue(result.warning, result.usedRaw)
+                    assertNull(result.warning)
+                    checkNotNull(BitmapFactory.decodeFile(output.path))
+                }
+                assertTrue("Retention changed the $look pixels", rendered[0].sameAs(rendered[1]))
+                rendered.forEach { it.recycle() }
+                assertArrayEquals(original, file.readBytes())
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test fun onlyRawPixelsAreDevelopedUprightAndMissingRawFallsBack() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "render").toFile()
         try {
             val file = File(dir, "capture.dng")
-            val bytes = fixture()
+            val bytes = BayerFixture.bytes()
             file.writeBytes(bytes)
             val output = File(dir, "developed.jpg")
             val recipe = Recipe(Look.CAMERA, Ratio.SENSOR, imported = true)
@@ -113,7 +144,7 @@ abstract class RawContract {
             assertEquals(7.22, exif.getAttributeDouble(Exif.TAG_FOCAL_LENGTH, 0.0), 0.00001)
 
             val withJpeg = recipe.copy(imported = false, keepRaw = true)
-            val optional = fixture(badOptionalProfile = true)
+            val optional = BayerFixture.bytes(badOptionalProfile = true)
             file.writeBytes(optional)
             val raw = Render.develop(Source(output, file), File(dir, "raw.jpg"), withJpeg)
             assertTrue(raw.usedRaw)
@@ -123,7 +154,7 @@ abstract class RawContract {
             val broken = File(dir, "truncated.dng").apply { writeBytes(bytes.copyOf(2050)) }
             val fallback = Render.develop(Source(output, broken), File(dir, "fallback.jpg"), withJpeg)
             assertFalse(fallback.usedRaw)
-            assertTrue(fallback.warning?.contains("JPEG") == true)
+            assertTrue(fallback.warning, fallback.warning?.startsWith("${Render.JPEG_FALLBACK}（DNG読込・") == true)
             assertArrayEquals(bytes.copyOf(2050), broken.readBytes())
             assertThrows(IllegalArgumentException::class.java) {
                 Render.develop(Source(null, broken), File(dir, "unsupported.jpg"), recipe)

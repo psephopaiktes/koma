@@ -236,7 +236,11 @@ private fun PhotoDetail(
                 Modifier.padding(30.dp), color = GalleryGrey, textAlign = TextAlign.Center)
         }) {
             val ratio = recipe.ratio.label(image?.let { it.width >= it.height } ?: true)
-            val source = if (shot.record.usedRaw) "RAW現像" else "標準画像"
+            val source = when {
+                shot.record.usedRaw -> "RAW現像"
+                recipe.imported -> "標準画像"
+                else -> "JPEG仕上げ"
+            }
             Text("${recipe.look.label()}   /   $ratio   /   $source", color = Mint, fontWeight = FontWeight.Medium)
             if (info.isNotBlank()) Text(info, color = GalleryGrey, fontSize = 13.sp, lineHeight = 19.sp)
             shot.record.warning?.let { Text(it, color = Peach, fontSize = 13.sp) }

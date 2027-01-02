@@ -17,7 +17,7 @@ object Render {
         RandomAccessFile(file, "r").use { Dng(it) }
     }
 
-    private class Result(val image: Bitmap, val raw: Boolean)
+    private class Result(val image: Bitmap, val raw: Boolean, val diagnostic: String? = null)
 
     fun preview(source: Source, recipe: Recipe): Bitmap = render(source, recipe, true).image
 
@@ -36,12 +36,12 @@ object Render {
         val original = checkNotNull(source.jpeg ?: source.dng)
         copyExif(original, output, width, height, recipe)
         // The archive, not the renderer, determines whether the original is retained.
-        val warning = if (source.dng != null && !rendered.raw)
-            JPEG_FALLBACK else null
+        val warning = rendered.diagnostic?.let { "$JPEG_FALLBACK（$it）" }
         return Development(rendered.raw, warning)
     }
 
     private fun render(source: Source, recipe: Recipe, preview: Boolean): Result {
+        var diagnostic: String? = null
         if (source.dng != null) {
             try {
                 RandomAccessFile(source.dng, "r").use { file ->
@@ -57,6 +57,14 @@ object Render {
             } catch (e: Exception) {
                 // No file paths, capture metadata or exception messages in diagnostics.
                 val site = e.stackTrace.firstOrNull { it.className.startsWith("dev.koma.camera.") }
+                val stage = when (site?.fileName) {
+                    "DngColor.kt" -> "色変換"
+                    "Dng.kt" -> "DNG読込"
+                    "DngBayer.kt" -> "デモザイク"
+                    "Film.kt" -> "階調処理"
+                    else -> "現像"
+                }
+                diagnostic = "$stage・${site?.lineNumber ?: 0}"
                 Log.w("KOMA", "RAW: ${e.javaClass.simpleName} at $site")
                 if (source.jpeg == null) throw IllegalArgumentException(
                     "このDNGは現像できません。対応するJPEGを選んでください", e
@@ -95,7 +103,7 @@ object Render {
                     line[p++] = decodeSrgb[argb and 255]
                 }
             }
-            return Result(result, false)
+            return Result(result, false, diagnostic)
         } finally {
             bitmap.recycle()
         }

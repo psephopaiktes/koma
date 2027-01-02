@@ -14,7 +14,7 @@ enum class Ratio(val long: Int, val short: Int) {
 data class Recipe(
     val look: Look,
     val ratio: Ratio,
-    val keepRaw: Boolean = false,
+    val keepRaw: Boolean = false, // Archive the source after save. Never selects capture inputs.
     // Extra crop relative to the full source. Snap uses a 3:2 base BEFORE ratio crop.
     val crop: Float = 1f,
     val ev: Float = 0f, // Already applied in capture, for metadata only

@@ -57,24 +57,19 @@ internal class FinderUi(val model: ShootModel) {
     val frozen get() = model.busy || remaining > 0
     val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
         else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
-    val rawActive get() = model.raw && state.ready && state.raw && flash == Flash.OFF
+    val retainOriginal get() = model.keepRaw && state.ready && state.raw
 
     fun changeRaw(enabled: Boolean) {
-        if (frozen || !state.ready || model.raw == enabled || (enabled && !state.raw)) return
-        if (enabled && flash != Flash.OFF) {
-            flash = Flash.OFF
-            model.notice = "RAW撮影のためフラッシュをオフにしました"
-        }
-        model.raw = enabled
-        target = null
-        engine?.let {
-            state = state.copy(ready = false, locked = false)
-            it.start(state.lens?.id, enabled)
-        }
+        if (frozen || !state.ready || (enabled && !state.raw)) return
+        // The toggle only affects cleanup after publication. Do not reopen the
+        // camera, disturb focus or change exposure/flash on an archival preference.
+        model.keepRaw = enabled
     }
 
+    fun recipe() = Recipe(model.look, ratio, keepRaw = retainOriginal, crop = crop, ev = exposure)
+
     fun updateCamera(next: CameraState) {
-        if (model.raw && next.ready && !next.raw && (!state.ready || state.raw || next.lens != state.lens)) {
+        if (model.keepRaw && next.ready && !next.raw && (!state.ready || state.raw || next.lens != state.lens)) {
             model.notice = "このレンズではRAWを取得できません。JPEGのみ保存します"
         }
         state = next
@@ -110,7 +105,7 @@ internal class FinderUi(val model: ShootModel) {
         if (next != state.lens?.id) {
             // Select immediately so a quick tap back can supersede an in-flight switch.
             state = state.copy(lens = state.lenses.firstOrNull { it.id == next }, ready = false, locked = false)
-            engine?.start(next, model.raw)
+            engine?.start(next)
         }
     }
 
@@ -147,7 +142,7 @@ internal class FinderUi(val model: ShootModel) {
         if (state.ready) {
             timer = 0
             camera.configure(model.look, ratio, crop, exposure, flash)
-            model.take(camera, Recipe(model.look, ratio, rawActive, crop, exposure))
+            model.take(camera, recipe())
         }
     }
 }
@@ -264,7 +259,7 @@ private fun Preview(ui: FinderUi, context: Context) {
             if (alive) ui.updateCamera(state)
         }
         ui.engine = camera
-        camera.start(if (ui.snap) null else ui.preferred, ui.model.raw)
+        camera.start(if (ui.snap) null else ui.preferred)
         onDispose {
             alive = false
             ui.engine = null
