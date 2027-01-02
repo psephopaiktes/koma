@@ -344,7 +344,7 @@ object Library {
 
     // MediaStore can advance GENERATION_MODIFIED during a delayed scan even
     // when no pixel or EXIF changed. The JPEG bytes are the edit precondition.
-    internal fun editDigest(c: Context, shot: Shot): ByteArray? {
+    internal fun editDigest(c: Context, shot: Shot, onChunk: (Int) -> Unit = {}): ByteArray? {
         val uri = editUri(c, shot) ?: return null
         val digest = MessageDigest.getInstance("SHA-256")
         checkNotNull(c.contentResolver.openInputStream(uri)).use { input ->
@@ -355,6 +355,7 @@ object Library {
                 if (n == -1) break
                 total += n
                 check(n > 0 && total <= MAX_INPUT)
+                onChunk(n)
                 digest.update(buffer, 0, n)
             }
             check(total >= 4)

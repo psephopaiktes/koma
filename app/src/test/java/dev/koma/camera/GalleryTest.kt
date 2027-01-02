@@ -6,6 +6,19 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
+import androidx.core.view.drawToBitmap
 import java.io.File
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
@@ -154,13 +167,20 @@ class GallerySwipeTest {
             val activity = controller.get()
             main.idleFor(500, TimeUnit.MILLISECONDS)
             var current: Shot? = null
+            var wide by mutableStateOf(false)
             activity.setContent {
-                GalleryDetail(photos.items, checkNotNull(photos.pageOf("2-test")), 0,
-                    onPage = { current = it }, onBack = {}, onEdit = {}, onShare = {}, onExport = {}, onDelete = {}, onDeleteRaw = {})
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(if (wide) Modifier.fillMaxWidth().requiredHeight(220.dp) else Modifier.fillMaxSize()) {
+                        GalleryDetail(photos.items, checkNotNull(photos.pageOf("2-test")), 0,
+                            onPage = { current = it }, onBack = {}, onEdit = {}, onShare = {}, onExport = {},
+                            onDelete = {}, onDeleteRaw = {})
+                    }
+                }
             }
             main.idleFor(700, TimeUnit.MILLISECONDS)
             assertEquals("2-test", current?.id)
             val view = activity.window.decorView
+            view.named("写真情報を隠す")
             fun swipe(from: Float, to: Float) {
                 val start = SystemClock.uptimeMillis()
                 for (step in 0..12) {
@@ -170,7 +190,7 @@ class GallerySwipeTest {
                         else -> MotionEvent.ACTION_MOVE
                     }
                     val x = (from + (to - from) * step / 12f) * view.width
-                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, view.height * .4f, 0)
+                    val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, view.height * .5f, 0)
                     event.source = InputDevice.SOURCE_TOUCHSCREEN
                     activity.dispatchTouchEvent(event)
                     event.recycle()
@@ -186,6 +206,35 @@ class GallerySwipeTest {
             assertEquals("2-test", current?.id)
             swipe(.15f, .85f)
             assertEquals("4-test", current?.id)
+
+            // Robolectric doesn't draw another frame after a semantic click or resize.
+            fun renderFrame() {
+                Snapshot.sendApplyNotifications()
+                main.idleFor(200, TimeUnit.MILLISECONDS)
+                view.requestLayout()
+                main.idleFor(200, TimeUnit.MILLISECONDS)
+                view.drawToBitmap().recycle()
+                main.idleFor(500, TimeUnit.MILLISECONDS)
+            }
+
+            // A shorter window, as after rotation, restores all photo space.
+            wide = true
+            renderFrame()
+            view.named("写真情報を表示")
+            view.assertMissing("RAWを書き出す")
+            swipe(.85f, .15f)
+            assertEquals("2-test", current?.id)
+            assertTrue(view.named("写真情報を表示").config[SemanticsActions.OnClick].action?.invoke() == true)
+            renderFrame()
+            view.named("RAWを書き出す")
+            swipe(.15f, .85f)
+            assertEquals("4-test", current?.id)
+            assertTrue(view.named("写真情報を隠す").config[SemanticsActions.OnClick].action?.invoke() == true)
+            renderFrame()
+            view.assertMissing("RAWを書き出す")
+            wide = false
+            renderFrame()
+            view.named("RAWを書き出す")
         }
     }
 }

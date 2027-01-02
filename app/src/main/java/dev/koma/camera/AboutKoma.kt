@@ -43,7 +43,7 @@ internal fun AboutKomaEntry(model: ShootModel, compact: Boolean = false) {
             Icon(Icons.Default.Info, null)
             Column(Modifier.weight(1f)) {
                 Text("KOMAについて", style = MaterialTheme.typography.titleMedium)
-                Text("バージョン・プライバシーポリシー", style = MaterialTheme.typography.bodySmall,
+                Text("バージョン・アイコン・ライセンス・プライバシー", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
@@ -55,7 +55,10 @@ internal fun AboutKomaEntry(model: ShootModel, compact: Boolean = false) {
 
 @Composable
 private fun AboutKomaDialog(model: ShootModel, onBack: () -> Unit) {
-    Dialog(onDismissRequest = onBack,
+    var licenses by remember { mutableStateOf(false) }
+    val back = { if (licenses) licenses = false else onBack() }
+    val aboutScroll = rememberScrollState()
+    Dialog(onDismissRequest = back,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val context = LocalContext.current
         val colors = remember(context, LocalConfiguration.current) { dynamicDarkColorScheme(context) }
@@ -65,11 +68,13 @@ private fun AboutKomaDialog(model: ShootModel, onBack: () -> Unit) {
                 Column(Modifier.safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 8.dp)
                         .heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
-                        Text("KOMAについて", style = MaterialTheme.typography.titleLarge)
+                        IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る") }
+                        Text(if (licenses) LICENSES else "KOMAについて", style = MaterialTheme.typography.titleLarge)
                     }
-                    Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()
-                        .verticalScroll(rememberScrollState()).padding(24.dp)) {
+                    val body = Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                    if (licenses) {
+                        LicensePage(body)
+                    } else Column(body.verticalScroll(aboutScroll).padding(24.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             Surface(shape = CircleShape, color = colors.primaryContainer) {
@@ -82,9 +87,15 @@ private fun AboutKomaDialog(model: ShootModel, onBack: () -> Unit) {
                                     color = colors.onSurfaceVariant)
                             }
                         }
-                        HorizontalDivider(Modifier.padding(top = 24.dp))
+                        HorizontalDivider(Modifier.padding(vertical = 20.dp))
+                        LauncherIconSetting()
                         DeveloperModeSetting(model.developerMode, model::updateDeveloperMode)
-                        if (model.developerMode) CameraLaunchTestPanel()
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { licenses = true }
+                            .padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(LICENSES, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                        }
                         HorizontalDivider(Modifier.padding(bottom = 24.dp))
                         PrivacyPolicy()
                     }
@@ -101,7 +112,7 @@ private fun DeveloperModeSetting(enabled: Boolean, onChange: (Boolean) -> Unit) 
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f)) {
             Text("開発者モード", style = MaterialTheme.typography.titleMedium)
-            Text("カメラ起動テスト、リングの受信状況、確認用ZIPの書き出しを表示します。",
+            Text("リングの受信状況、確認用ZIPの書き出しを表示します。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = enabled, onCheckedChange = null)

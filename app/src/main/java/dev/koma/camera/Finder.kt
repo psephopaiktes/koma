@@ -58,6 +58,8 @@ internal class FinderUi(val model: ShootModel) {
     var state by mutableStateOf(CameraState())
     var engine by mutableStateOf<KomaCamera?>(null)
     val snap get() = model.look == Look.SNAP
+    // On resume the preview may attach before the pending tile request is consumed.
+    val startingLens get() = if ((model.requestedLook ?: model.look) == Look.SNAP) null else preferred
     val frozen get() = model.busy || remaining > 0
     val showFlash get() = expanded || (snap && state.ready && state.flash)
     val canChangeFlash get() = !frozen && state.ready && state.flash
@@ -111,7 +113,7 @@ internal class FinderUi(val model: ShootModel) {
         else prefs.edit { putString(model.look.name, value.name) }
     }
 
-    fun switch(look: Look, lens: String? = null) {
+    fun switch(look: Look, lens: String? = null, rememberChoice: Boolean = true) {
         if (frozen) return
         if (look == model.look && (lens == null || lens == state.lens?.id)) return
         val primary = state.lenses.minByOrNull { abs(it.mm - 23) }?.id
@@ -122,8 +124,11 @@ internal class FinderUi(val model: ShootModel) {
         ratio = readRatio(look)
         exposure = 0f
         target = null
-        if (!model.captureOnly) prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
-        if (next != state.lens?.id) {
+        if (rememberChoice && !model.captureOnly) prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
+        if (state.lenses.isEmpty()) {
+            // Also handle a second tile tap while the list of lenses is still loading.
+            engine?.start(startingLens)
+        } else if (next != state.lens?.id) {
             // Select immediately so a quick tap back can supersede an in-flight switch.
             state = state.copy(lens = state.lenses.firstOrNull { it.id == next }, ready = false, locked = false)
             engine?.start(next)
@@ -171,11 +176,14 @@ internal class FinderUi(val model: ShootModel) {
 @Composable
 internal fun Finder(activity: FinderActivity, model: ShootModel) {
     val ui = remember { FinderUi(model) }
-    LaunchedEffect(model.finderRequested) {
-        if (model.finderRequested) {
-            ui.settings = false
-            ui.quick = false
-            model.finderRequested = false
+    LaunchedEffect(model.requestedLook, model.busy) {
+        val target = model.requestedLook ?: return@LaunchedEffect
+        ui.settings = false
+        ui.quick = false
+        ui.remaining = 0
+        if (!model.busy) {
+            ui.switch(target, rememberChoice = false)
+            model.requestedLook = null
         }
     }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -307,7 +315,7 @@ private fun Preview(ui: FinderUi, context: Context) {
             if (alive) ui.updateCamera(state)
         }
         ui.engine = camera
-        camera.start(if (ui.snap) null else ui.preferred)
+        camera.start(ui.startingLens)
         onDispose {
             alive = false
             ui.engine = null

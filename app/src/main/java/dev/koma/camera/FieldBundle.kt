@@ -17,32 +17,47 @@ internal class FieldBundle private constructor(private val entries: List<Entry>)
     private class Entry(val shot: Shot, val raw: ByteArray, val jpeg: ByteArray?)
 
     companion object {
-        fun eligible(shots: List<Shot>) = shots.size in 1..4 &&
+        const val MAX_SHOTS = 32
+        // Preserve the former worst-case input size (four DNG/JPEG pairs,
+        // each file up to 256 MiB), independently of the capture queue.
+        private const val MAX_BYTES = 2L * 1024 * 1024 * 1024
+
+        fun eligible(shots: List<Shot>) = shots.size in 1..MAX_SHOTS &&
             shots.distinctBy { it.id }.size == shots.size &&
-            shots.all { it.record.phase == SavePhase.DONE && it.raw != null && it.record.recipe.keepRaw }
+            shots.all {
+                it.record.phase == SavePhase.DONE && it.record.recipe.keepRaw && it.rawBytes in 1..MAX_INPUT
+            } && shots.sumOf { it.rawBytes } <= MAX_BYTES
 
         /** Take the byte snapshot on the I/O dispatcher before choosing a destination.
          * Retain only digests. A previously absent JPEG never joins an export after restore. */
-        fun prepare(c: Context, shots: List<Shot>): FieldBundle {
+        fun prepare(c: Context, shots: List<Shot>, checkActive: () -> Unit = {}): FieldBundle {
             require(eligible(shots))
+            var remaining = MAX_BYTES - shots.sumOf { it.rawBytes }
             return FieldBundle(shots.map { shot ->
-                val raw = rawDigest(c, shot)
-                val jpeg = if (shot.hasJpeg) checkNotNull(Library.editDigest(c, shot)) else null
+                checkActive()
+                val raw = rawDigest(c, shot, checkActive)
+                // Count the actual, unsanitized JPEG stream during the existing
+                // digest pass. Reject oversized selections before creating a ZIP.
+                val jpeg = if (shot.hasJpeg) checkNotNull(Library.editDigest(c, shot) { bytes ->
+                    checkActive()
+                    remaining -= bytes
+                    require(remaining >= 0) { "DNGとJPEGの合計が2 GiBを超えています。枚数を減らしてください" }
+                }) else null
                 Entry(shot, raw, jpeg)
             })
         }
 
-        private fun rawDigest(c: Context, shot: Shot): ByteArray {
+        private fun rawDigest(c: Context, shot: Shot, checkActive: () -> Unit): ByteArray {
             val raw = Library.bundleOriginal(c, shot)
             return raw.inputStream().use { source ->
-                val input = HashedInput(source)
+                val input = HashedInput(source, checkActive)
                 input.finish(shot.rawBytes)
             }
         }
     }
 
     /** Hash input bytes before removing EXIF and any bytes following JPEG's EOI. */
-    private class HashedInput(private val source: InputStream, private val checkActive: () -> Unit = {}) : InputStream() {
+    private class HashedInput(private val source: InputStream, private val checkActive: () -> Unit) : InputStream() {
         private val digest = MessageDigest.getInstance("SHA-256")
         private var count = 0L
         private val one = ByteArray(1)
@@ -88,7 +103,7 @@ internal class FieldBundle private constructor(private val entries: List<Entry>)
             for ((index, item) in entries.withIndex()) {
                 checkActive()
                 val shot = item.shot
-                val folder = "0${index + 1}"
+                val folder = (index + 1).toString().padStart(2, '0')
                 val raw = Library.bundleOriginal(c, shot)
                 zip.putNextEntry(ZipEntry("$folder/original.dng"))
                 raw.inputStream().use { source ->
@@ -113,8 +128,8 @@ internal class FieldBundle private constructor(private val entries: List<Entry>)
             // Check the first entry again after later entries, without blocking the camera.
             for (item in entries) {
                 checkActive()
-                check(rawDigest(c, item.shot).contentEquals(item.raw))
-                if (item.jpeg != null) check(item.jpeg.contentEquals(Library.editDigest(c, item.shot)))
+                check(rawDigest(c, item.shot, checkActive).contentEquals(item.raw))
+                if (item.jpeg != null) check(item.jpeg.contentEquals(Library.editDigest(c, item.shot) { checkActive() }))
             }
             checkActive()
             @Suppress("DEPRECATION")

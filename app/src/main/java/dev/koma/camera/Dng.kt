@@ -1,3 +1,4 @@
+// This product includes DNG technology under license by Adobe.
 package dev.koma.camera
 
 import java.io.RandomAccessFile

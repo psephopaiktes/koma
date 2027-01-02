@@ -288,14 +288,15 @@ internal fun Gallery(model: ShootModel, onBack: () -> Unit) {
     LaunchedEffect(photos) {
         if (!photos.loading && page == null) detail = null
     }
-    LaunchedEffect(model.finderRequested) {
-        if (model.finderRequested) {
-            model.finderRequested = false
+    LaunchedEffect(model.requestedLook) {
+        model.requestedLook?.let { look ->
+            model.requestedLook = null
             // Leaving this composition would cancel gallery work and discard unsaved edits.
             if (busy != null || draft != null || queue.isNotEmpty() || incoming.isNotEmpty() ||
                 destination.isNotEmpty() || fieldBundle != null || deletion != null || importError != null) {
                 message("今の操作を完了するか、キャンセルしてから撮影できます")
             } else {
+                model.look = look
                 onBack()
             }
         }
@@ -376,7 +377,7 @@ internal fun Gallery(model: ShootModel, onBack: () -> Unit) {
             export = emptyList()
             if (fieldBundle == null && FieldBundle.eligible(picked)) {
                 task("写真を確認しています", "写真が変更されました。選び直してください") {
-                    fieldBundle = withContext(Dispatchers.IO) { FieldBundle.prepare(c, picked) }
+                    fieldBundle = withContext(Dispatchers.IO) { FieldBundle.prepare(c, picked) { ensureActive() } }
                     runCatching { saveBundle.launch("KOMA-check.zip") }
                         .onFailure { fieldBundle = null; message("保存先を開けません") }
                 }

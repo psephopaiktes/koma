@@ -21,9 +21,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -262,23 +264,30 @@ internal fun GalleryDetail(
 ) {
     val pager = rememberPagerState(initialPage = initialPage) { shots.size }
     LaunchedEffect(pager.settledPage) { onPage(shots[pager.settledPage]) }
-    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { shots[it].id }) { index ->
-        // Keep the image, EXIF and every action scoped to this page, including during a drag.
-        val shot = shots[index]
-        key(change) {
-            PhotoDetail(
-                shot, index, shots.size, enabled = index == pager.settledPage && !pager.isScrollInProgress,
-                onBack = onBack, onEdit = { onEdit(shot) }, onShare = { onShare(shot) },
-                onExport = { onExport(shot) }, onDelete = { onDelete(shot) },
-                onDeleteRaw = { onDeleteRaw(shot) }
-            )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Share visibility across swipes. Re-evaluate on rotation using the whole
+        // viewport, before subtracting the header and controls from the photo.
+        val landscape = maxWidth > maxHeight
+        var showInfo by rememberSaveable(landscape) { mutableStateOf(!landscape) }
+        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { shots[it].id }) { index ->
+            val shot = shots[index]
+            key(change) {
+                PhotoDetail(
+                    shot, index, shots.size, enabled = index == pager.settledPage && !pager.isScrollInProgress,
+                    showInfo = showInfo, toggleInfo = { showInfo = !showInfo },
+                    onBack = onBack, onEdit = { onEdit(shot) }, onShare = { onShare(shot) },
+                    onExport = { onExport(shot) }, onDelete = { onDelete(shot) },
+                    onDeleteRaw = { onDeleteRaw(shot) }
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun PhotoDetail(
-    shot: Shot, index: Int, count: Int, enabled: Boolean, onBack: () -> Unit, onEdit: () -> Unit,
+    shot: Shot, index: Int, count: Int, enabled: Boolean, showInfo: Boolean, toggleInfo: () -> Unit,
+    onBack: () -> Unit, onEdit: () -> Unit,
     onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onDeleteRaw: () -> Unit
 ) {
     val c = LocalContext.current
@@ -298,10 +307,38 @@ private fun PhotoDetail(
         loading = false
         info = withContext(Dispatchers.IO) { runCatching { shotInformation(c, shot) }.getOrDefault("") }
     }
+    val infoAction = if (showInfo) "写真情報を隠す" else "写真情報を表示"
+    val photo: @Composable BoxScope.() -> Unit = {
+        Box(Modifier.fillMaxSize().clickable(
+            interactionSource = remember { MutableInteractionSource() }, indication = null,
+            enabled = enabled, onClickLabel = infoAction, onClick = toggleInfo
+        ), contentAlignment = Alignment.Center) {
+            val bitmap = image
+            if (loading) CircularProgressIndicator()
+            else if (bitmap != null) Image(bitmap.asImageBitmap(), if (shot.rawAlone) "RAWプレビュー" else "完成JPEG",
+                Modifier.fillMaxSize(), contentScale = ContentScale.Fit, filterQuality = FilterQuality.Medium)
+            else Text(if (shot.raw == null) "端末のJPEGを表示できません" else "JPEGを表示できません。RAW原本は残っています。",
+                Modifier.padding(30.dp), color = GalleryGrey, textAlign = TextAlign.Center)
+        }
+    }
+    if (!showInfo) {
+        Box(Modifier.fillMaxSize()) {
+            photo()
+            val button = Modifier.padding(8.dp).background(Color.Black.copy(alpha = .55f), CircleShape)
+            IconButton(onClick = onBack, modifier = button.align(Alignment.TopStart)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "戻る", tint = Color.White)
+            }
+            IconButton(onClick = toggleInfo, enabled = enabled, modifier = button.align(Alignment.TopEnd)) {
+                Icon(Icons.Default.Info, infoAction, tint = Color.White)
+            }
+        }
+        return
+    }
     val recipe = shot.record.recipe
     Column(Modifier.fillMaxSize()) {
         TopRow(date(shot), onBack) {
             if (count > 1) Text("${index + 1} / $count", Modifier.padding(end = 8.dp), color = GalleryGrey, fontSize = 13.sp)
+            IconButton(onClick = toggleInfo, enabled = enabled) { Icon(Icons.Default.Info, infoAction, tint = Mint) }
             if (shot.record.phase == SavePhase.DONE) IconButton(onClick = onDelete, enabled = enabled) {
                 Icon(Icons.Default.Delete, if (shot.rawAlone) "RAWだけ削除" else "写真を削除")
             }
@@ -309,14 +346,7 @@ private fun PhotoDetail(
                 Icon(Icons.Default.Share, "位置情報を除いてJPEGを共有")
             }
         }
-        PhotoAndControls(photo = {
-            val bitmap = image
-            if (loading) CircularProgressIndicator()
-            else if (bitmap != null) Image(bitmap.asImageBitmap(), if (shot.rawAlone) "RAWプレビュー" else "完成JPEG",
-                Modifier.fillMaxSize(), filterQuality = FilterQuality.Medium)
-            else Text(if (shot.raw == null) "端末のJPEGを表示できません" else "JPEGを表示できません。RAW原本は残っています。",
-                Modifier.padding(30.dp), color = GalleryGrey, textAlign = TextAlign.Center)
-        }) {
+        PhotoAndControls(photo) {
             val ratio = recipe.ratio.label(image?.let { it.width >= it.height } ?: true)
             val source = when {
                 shot.rawAlone -> "RAWのみ"
@@ -450,7 +480,8 @@ internal fun RawExportSheet(
             }
             if (developerMode) {
                 HorizontalDivider()
-                Text("撮影テスト用に、DNG原本・端末にある完成JPEG・撮影設定をまとめます（最大4枚）。" +
+                Text("撮影テスト用に、DNG原本・端末にある完成JPEG・撮影設定をまとめます。" +
+                    "一度に${FieldBundle.MAX_SHOTS}枚、DNGとJPEGの合計2 GiBまでです。" +
                     "原本には位置情報が残る場合があります。保存先によってはクラウドに同期されます。",
                     color = GalleryGrey, fontSize = 13.sp, lineHeight = 19.sp)
                 TextButton(onClick = onBundle, enabled = FieldBundle.eligible(shots),

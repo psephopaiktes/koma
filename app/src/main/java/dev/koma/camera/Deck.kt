@@ -24,8 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
@@ -293,12 +296,38 @@ private fun ShotButton(ui: FinderUi) {
 
 @Composable
 private fun Thumbnail(ui: FinderUi, thumb: Bitmap?) {
+    val locked = ui.model.captureOnly
+    val activity = LocalActivity.current
+    val unlock = remember(activity) { (activity as? LockedCameraActivity)?.let(::GalleryUnlock) }
     Box(Modifier.size(52.dp).clip(RoundedCornerShape(17.dp)).background(Panel)
         .border(1.dp, Color.White.copy(alpha = .4f), RoundedCornerShape(17.dp))
         .clickable(enabled = !ui.frozen, role = Role.Button) {
-            ui.model.gallery = true
-        }.semantics { contentDescription = "最近の撮影と写真の取り込み" },
+            if (locked) unlock?.request() else ui.model.gallery = true
+        }.semantics {
+            contentDescription = if (locked) "ロックを解除してギャラリーを開く" else "最近の撮影と写真の取り込み"
+        },
         contentAlignment = Alignment.Center) {
+        if (locked) {
+            // Draw a generic photograph. Never show an actual thumbnail over the keyguard.
+            Canvas(Modifier.offset((-2).dp, (-2).dp).size(27.dp, 24.dp)) {
+                val d = size.height / 24f
+                drawRoundRect(Color.White, cornerRadius = CornerRadius(4 * d), style = Stroke(2 * d))
+                drawCircle(Color.White, 2.4f * d, Offset(7 * d, 7 * d))
+                drawPath(Path().apply {
+                    moveTo(3 * d, 20 * d)
+                    lineTo(9 * d, 12 * d)
+                    lineTo(12 * d, 16 * d)
+                    lineTo(18 * d, 8 * d)
+                    lineTo(25 * d, 20 * d)
+                    close()
+                }, Color.White)
+            }
+            Icon(Icons.Default.Lock, null,
+                Modifier.align(Alignment.BottomEnd).padding(3.dp).size(23.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape).padding(4.dp),
+                tint = Color(0xff0f1916))
+            return@Box
+        }
         if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else if (ui.model.developing == 0) Icon(Icons.Default.Add, null, tint = Color.White)
         if (ui.model.developing > 0) {
@@ -355,13 +384,7 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
                 if (!ui.expanded) QuickRatio(ui, horizontal, Modifier)
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     Box(Modifier.align(Alignment.CenterStart).quarterTurn(turn)) {
-                        if (ui.model.captureOnly) {
-                            val activity = LocalActivity.current
-                            IconButton(onClick = { activity?.finish() }, enabled = !ui.frozen,
-                                modifier = Modifier.size(52.dp).panel()) {
-                                Icon(Icons.Default.Close, "撮影を閉じる", tint = Color.White)
-                            }
-                        } else Thumbnail(ui, thumb)
+                        Thumbnail(ui, thumb)
                     }
                     Box(Modifier.align(Alignment.Center).quarterTurn(turn)) { ShotButton(ui) }
                     Box(Modifier.align(Alignment.CenterEnd)) { Fold(ui) }

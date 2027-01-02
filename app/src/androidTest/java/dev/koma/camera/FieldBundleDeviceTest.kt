@@ -97,7 +97,9 @@ class FieldBundleDeviceTest {
             val uri = checkNotNull(shot.uri)
             assertFalse(FieldBundle.eligible(listOf(shot, shot)))
             assertFalse(FieldBundle.eligible(emptyList()))
-            assertFalse(FieldBundle.eligible((1..5).map { shot.copy(dir = File("test$it")) }))
+            val batch = (1..33).map { shot.copy(dir = File("test$it")) }
+            assertTrue(FieldBundle.eligible(batch.take(32)))
+            assertFalse(FieldBundle.eligible(batch))
             val request = FieldBundle.prepare(c, listOf(shot))
             assertTrue(runCatching { request.save(c, uri) }.isFailure)
             val broken = object : OutputStream() {

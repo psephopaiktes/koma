@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">KOMA</string>
+    <string name="tile_camera">KOMA 一眼</string>
+    <string name="tile_snap">KOMA スナップ</string>
     <color name="canvas">#0C1615</color>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowLightStatusBar">false</item>

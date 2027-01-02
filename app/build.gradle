@@ -52,3 +52,21 @@ dependencies {
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
 }
+
+// Reviewed runtime modules only. Test/tool dependencies are not bundled with KOMA.
+def verifyNotices = tasks.register('verifyNotices') {
+    group = 'verification'
+    doLast {
+        def licenses = file('src/main/assets')
+        def reviewed = new File(licenses, 'android-libraries.txt').readLines('UTF-8')
+        def modules = configurations.betaRuntimeClasspath.resolvedConfiguration.resolvedArtifacts
+            .collect { it.moduleVersion.id.toString() }.unique().sort()
+        if (modules != reviewed) {
+            throw new GradleException("Review licenses and update android-libraries.txt. Added ${modules - reviewed}, removed ${reviewed - modules}")
+        }
+        if (new File(licenses, 'koma-MIT.txt').getText('UTF-8') != rootProject.file('LICENSE').getText('UTF-8')) {
+            throw new GradleException("Keep the app's MIT notice in sync with LICENSE")
+        }
+    }
+}
+tasks.withType(Test).configureEach { dependsOn verifyNotices }

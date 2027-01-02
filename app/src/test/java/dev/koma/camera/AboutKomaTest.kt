@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.provider.MediaStore
-import android.provider.Settings
 import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
@@ -40,12 +39,12 @@ private fun root(view: View): SemanticsNode? {
 private fun SemanticsNode.find(match: (SemanticsNode) -> Boolean): SemanticsNode? =
     if (match(this)) this else children.firstNotNullOfOrNull { it.find(match) }
 
-private fun View.named(label: String) = checkNotNull(root(this)?.find { node ->
+internal fun View.named(label: String) = checkNotNull(root(this)?.find { node ->
     node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
         node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
 }) { "Missing accessible item $label" }
 
-private fun View.assertMissing(text: String) {
+internal fun View.assertMissing(text: String) {
     assertNull(root(this)?.find { node ->
         node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(text) } == true
     })
@@ -78,10 +77,11 @@ class AboutKomaTest {
             val ui = FinderUi(ViewModelProvider(activity)[ShootModel::class.java])
             activity.window.decorView.activate("写真を選ぶ")
             assertTrue(ui.model.gallery)
-            it.newIntent(finderIntent(activity))
+            it.newIntent(finderIntent(activity, Look.SNAP))
             settle()
             assertFalse(ui.model.gallery)
-            assertFalse(ui.model.finderRequested)
+            assertNull(ui.model.requestedLook)
+            assertEquals(Look.SNAP, ui.model.look)
             activity.window.decorView.named("カメラを許可する")
             activity.window.decorView.activate("写真を選ぶ")
             it.newIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
@@ -89,7 +89,7 @@ class AboutKomaTest {
             settle()
             assertFalse(ui.model.gallery)
             assertTrue(ui.model.incoming.isEmpty())
-            assertNull(CameraLaunchProbe.latest)
+            ui.model.look = Look.CAMERA
             ui.ringStatus = RingStatus.RECEIVED
             ui.settings = true
             val view = ComposeView(activity)
@@ -116,25 +116,31 @@ class AboutKomaTest {
             assertNotNull(root(about)?.find { node ->
                 (node.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke() ?: 0f) > 0f
             })
+            about.named("アプリアイコン")
+            about.named("ホワイト")
+            about.activate(LICENSES)
+            about.named("© 2026 Akira HIRATA")
+            about.named("This product includes DNG technology under license by Adobe.")
+            for ((title, expected) in listOf(
+                "MIT License" to "Permission is hereby granted",
+                "Apache License 2.0" to "END OF TERMS AND CONDITIONS",
+                "The Unlicense" to "free and unencumbered software",
+                "使用ライブラリとバージョン" to "androidx.exifinterface:exifinterface"
+            )) {
+                about.activate(title)
+                assertNotNull(root(about)?.find { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(expected) } == true
+                })
+                about.activate("$title を閉じる")
+            }
+            dialog.onBackPressedDispatcher.onBackPressed()
+            settle()
+            assertTrue(dialog.isShowing)
+            about.named("プライバシーポリシー")
             about.assertMissing("既定のアプリ設定を開く")
             about.activate(toggle)
             assertEquals(ToggleableState.On, about.named(toggle).config[SemanticsProperties.ToggleableState])
-            about.named("カメラ起動テスト")
-            for ((label, action) in listOf(
-                "通常" to MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA,
-                "撮影専用" to MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE,
-                "既定のアプリ設定を開く" to Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS
-            )) {
-                about.activate(label)
-                val outgoing = checkNotNull(shadowOf(activity.application).nextStartedActivity)
-                assertEquals(action, outgoing.action)
-                assertNull(outgoing.component)
-                assertNull(outgoing.`package`)
-                assertNull(outgoing.data)
-            }
-            it.newIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-                .putExtra("com.android.systemui.camera_launch_source", 1))
-            assertTrue(CameraLaunchProbe.latest.orEmpty().endsWith("通常 · 電源ボタン2回"))
+            about.assertMissing("カメラ起動テスト")
             assertTrue(ShootModel(activity.application).developerMode)
             assertFalse(ui.model.keepRaw)
             dialog.onBackPressedDispatcher.onBackPressed()
@@ -146,7 +152,6 @@ class AboutKomaTest {
             settings.activate("KOMAについて")
             val reopened = checkNotNull(ShadowDialog.getLatestDialog()?.window).decorView
             reopened.activate(toggle)
-            assertNull(CameraLaunchProbe.latest)
             reopened.activate("戻る")
             assertFalse(ShootModel(activity.application).developerMode)
             settings.assertMissing("ズームリング")
@@ -177,7 +182,9 @@ class AboutKomaTest {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
+// Use a distinct Robolectric sandbox so the frame clock cannot outlive the gallery test.
+@Config(sdk = [34], instrumentedPackages = ["dev.koma.camera.LockedCameraActivity"],
+    qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LockedCameraTest {
     @Test fun isolatedCameraCannotOpenPhotosOrChangeNormalPreferences() {
@@ -197,15 +204,20 @@ class LockedCameraTest {
             controller.newIntent(share)
             assertTrue(model.incoming.isEmpty())
             assertFalse(model.gallery)
-            model.updateDeveloperMode(true)
+            val saved = model.prefs.all.toMap()
+            for (target in listOf(Look.SNAP, Look.CAMERA)) {
+                controller.newIntent(finderIntent(activity, target, locked = true))
+                settle()
+                assertEquals("Pending mode ${model.requestedLook}, acquiring ${model.busy}", target, model.look)
+                assertNull(model.requestedLook)
+                assertEquals(saved, model.prefs.all)
+                assertFalse(model.gallery)
+            }
             controller.newIntent(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE)
-                .putExtra(MediaStore.EXTRA_OUTPUT, Uri.parse("content://media/test/output"))
-                .putExtra("com.android.systemui.camera_launch_source", 3))
-            assertTrue(CameraLaunchProbe.latest.orEmpty().endsWith("撮影専用 · ロック画面ショートカット"))
+                .putExtra(MediaStore.EXTRA_OUTPUT, Uri.parse("content://media/test/output")))
             assertTrue(model.captureOnly)
             assertFalse(model.gallery)
             assertTrue(model.incoming.isEmpty())
-            model.updateDeveloperMode(false)
             val denied = activity.window.decorView
             denied.named("閉じる")
             for (text in listOf("写真を選ぶ", "KOMAについて", "カメラを許可する", "保存を再試行")) {
@@ -234,7 +246,7 @@ class LockedCameraTest {
             settle()
             view.named("撮影")
             view.named("撮影専用")
-            view.named("撮影を閉じる")
+            view.named("ロックを解除してギャラリーを開く")
             for (name in listOf("最近の撮影と写真の取り込み", "撮影設定")) {
                 assertNull(root(view)?.find { node ->
                     node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(name) == true

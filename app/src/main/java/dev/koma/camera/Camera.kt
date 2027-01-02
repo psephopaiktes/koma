@@ -69,7 +69,8 @@ class KomaCamera(
     private var opening = 0
 
     fun start(lensId: String?) {
-        if (closed) return
+        // Keep in-flight state callbacks valid if the preview and its tile request agree.
+        if (closed || (view.surfaceTextureListener === this && selected.id == lensId)) return
         if (orientationListener.canDetectOrientation()) orientationListener.enable()
         selected = Selection(lensId)
         view.isOpaque = false

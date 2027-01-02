@@ -12,6 +12,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
@@ -35,25 +36,48 @@ class TileHost {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 34], shadows = [TileHost::class])
 class CameraTileTest {
+    @Test fun pendingTileChoosesTheFirstLensBeforeThePreviewStarts() {
+        val model = ShootModel(RuntimeEnvironment.getApplication(), captureOnly = true)
+        val ui = FinderUi(model).apply { preferred = "tele" }
+        model.openFinder(Look.CAMERA, cold = true)
+        assertEquals("tele", ui.startingLens)
+        model.openFinder(Look.SNAP, cold = false)
+        assertNull(ui.startingLens)
+        ui.switch(Look.SNAP, rememberChoice = false)
+        assertEquals(Ratio.FILM, ui.ratio)
+        model.openFinder(Look.CAMERA, cold = false)
+        assertEquals("tele", ui.startingLens)
+        ui.switch(Look.CAMERA, rememberChoice = false)
+        assertEquals(Ratio.SENSOR, ui.ratio)
+        assertEquals("tele", ui.preferred)
+    }
+
     @Suppress("DEPRECATION")
     @Test fun tileOnlyTargetsTheIsolatedCameraWhileLocked() {
-        val service = Robolectric.buildService(CameraTileService::class.java).create().get()
-        val info = checkNotNull(service.packageManager.resolveService(
-            Intent(TileService.ACTION_QS_TILE).setPackage(service.packageName), 0
-        )).serviceInfo
-        assertEquals(CameraTileService::class.java.name, info.name)
-        assertTrue(info.exported)
-        assertEquals(Manifest.permission.BIND_QUICK_SETTINGS_TILE, info.permission)
-        assertNotEquals(0, info.icon)
-        val host = Shadow.extract<TileHost>(service)
-        val normal = ComponentName(service, MainActivity::class.java)
-        val isolated = ComponentName(service, LockedCameraActivity::class.java)
-        val activity = service.packageManager.getActivityInfo(isolated, 0)
+        val camera = Robolectric.buildService(CameraTileService::class.java).create().get()
+        val snap = Robolectric.buildService(SnapTileService::class.java).create().get()
+        val pm = camera.packageManager
+        val services = pm.queryIntentServices(Intent(TileService.ACTION_QS_TILE).setPackage(camera.packageName), 0)
+            .map { it.serviceInfo }
+        assertEquals(2, services.size)
+        assertEquals(setOf(CameraTileService::class.java.name, SnapTileService::class.java.name),
+            services.map { it.name }.toSet())
+        assertEquals(setOf("KOMA 一眼", "KOMA スナップ"), services.map { it.loadLabel(pm).toString() }.toSet())
+        assertEquals(2, services.map { it.icon }.distinct().size)
+        for (info in services) {
+            assertTrue(info.exported)
+            assertEquals(Manifest.permission.BIND_QUICK_SETTINGS_TILE, info.permission)
+            assertNotEquals(0, info.icon)
+        }
+        val normal = ComponentName(camera, MainActivity::class.java)
+        val isolated = ComponentName(camera, LockedCameraActivity::class.java)
+        val activity = pm.getActivityInfo(isolated, 0)
         assertFalse(activity.exported)
         assertTrue(activity.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
         assertTrue(activity.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
-        assertNotEquals(service.packageManager.getActivityInfo(normal, 0).taskAffinity, activity.taskAffinity)
-        fun checkLaunch(locked: Boolean) {
+        assertNotEquals(pm.getActivityInfo(normal, 0).taskAffinity, activity.taskAffinity)
+        fun checkLaunch(service: TileService, look: Look, locked: Boolean) {
+            val host = Shadow.extract<TileHost>(service)
             host.locked = locked
             host.direct = null
             host.pending = null
@@ -69,12 +93,13 @@ class CameraTileTest {
                 assertNull(host.pending)
                 checkNotNull(host.direct)
             }
-            assertEquals(OPEN_FINDER, intent.action)
+            assertEquals(look, tileLook(intent.action))
             assertEquals(if (locked) isolated else normal, intent.component)
             assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP, intent.flags)
         }
-        checkLaunch(locked = false)
-        checkLaunch(locked = true)
-        checkLaunch(locked = false)
+        for (locked in listOf(false, true, false)) {
+            checkLaunch(camera, Look.CAMERA, locked)
+            checkLaunch(snap, Look.SNAP, locked)
+        }
     }
 }

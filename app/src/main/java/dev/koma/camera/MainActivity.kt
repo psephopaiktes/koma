@@ -45,10 +45,16 @@ class MainActivity : FinderActivity() {
     }
 
     private fun receive(intent: Intent, coldStart: Boolean) {
-        if (intent.action == OPEN_FINDER || intent.action == MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) {
-            CameraLaunchProbe.record(intent, model.developerMode)
-            // On a warm launch the gallery must decide whether it can leave safely.
-            if (!coldStart) model.finderRequested = true
+        if (intent.action == OPEN_GALLERY) {
+            if (canOpenGallery(this)) {
+                model.requestedLook = null
+                model.gallery = true
+            }
+            return
+        }
+        val look = tileLook(intent.action)
+        if (look != null || intent.action == MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) {
+            model.openFinder(look ?: model.look, coldStart)
             return
         }
         if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
@@ -73,7 +79,7 @@ class MainActivity : FinderActivity() {
     }
 }
 
-// This task never handles shares or transitions into the regular app, even after unlock.
+// The isolated task never shows gallery data. Unlocking hands off to a normal activity.
 class LockedCameraActivity : FinderActivity() {
     internal val model by viewModels<ShootModel> {
         viewModelFactory { initializer { ShootModel(application, captureOnly = true) } }
@@ -82,14 +88,13 @@ class LockedCameraActivity : FinderActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (savedInstanceState == null) CameraLaunchProbe.record(intent, model.developerMode)
+        if (savedInstanceState == null) tileLook(intent.action)?.let { model.openFinder(it, cold = true) }
         showFinder(model)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // A second launch cannot change the screen's capabilities or trigger the shutter.
-        CameraLaunchProbe.record(intent, model.developerMode)
+        tileLook(intent.action)?.let { model.openFinder(it, cold = false) }
     }
 
     override fun onStop() {
@@ -183,13 +188,19 @@ internal class ShootModel @JvmOverloads constructor(
 
     fun updateDeveloperMode(enabled: Boolean) {
         prefs.edit { putBoolean("developerMode", enabled) }
-        if (!enabled) CameraLaunchProbe.clear()
         developerMode = enabled
     }
 
     var look by mutableStateOf(if (prefs.getBoolean("snap", false)) Look.SNAP else Look.CAMERA)
     var gallery by mutableStateOf(false)
-    var finderRequested by mutableStateOf(false)
+    var requestedLook by mutableStateOf<Look?>(null)
+
+    fun openFinder(target: Look, cold: Boolean) {
+        // A fresh finder must know the mode before it chooses a lens and aspect ratio.
+        // An existing gallery can reject a request when leaving would discard an edit.
+        if (cold) look = target else requestedLook = target
+    }
+
     var incoming by mutableStateOf<List<Uri>>(emptyList())
     val busy get() = CaptureQueue.acquiring
     val developing get() = CaptureQueue.developing
