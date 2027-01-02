@@ -62,7 +62,9 @@ internal class GalleryPhotos(shots: List<Shot>?, val rawOnly: Boolean) {
 }
 
 @Composable
-fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, defaultLook: Look) {
+internal fun Gallery(model: ShootModel, onBack: () -> Unit) {
+    val incoming = model.incoming
+    val defaultLook = model.look
     val host = LocalContext.current
     val c = host.applicationContext
     val scope = rememberCoroutineScope()
@@ -286,10 +288,22 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
     LaunchedEffect(photos) {
         if (!photos.loading && page == null) detail = null
     }
+    LaunchedEffect(model.finderRequested) {
+        if (model.finderRequested) {
+            model.finderRequested = false
+            // Leaving this composition would cancel gallery work and discard unsaved edits.
+            if (busy != null || draft != null || queue.isNotEmpty() || incoming.isNotEmpty() ||
+                destination.isNotEmpty() || fieldBundle != null || deletion != null || importError != null) {
+                message("今の操作を完了するか、キャンセルしてから撮影できます")
+            } else {
+                onBack()
+            }
+        }
+    }
     LaunchedEffect(incoming) {
         if (incoming.isNotEmpty()) {
             add(incoming)
-            onConsumed()
+            model.incoming = emptyList()
         }
     }
     LaunchedEffect(queue, draft, busy, importError) {
@@ -348,7 +362,7 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
     }
     if (export.isNotEmpty()) {
-        RawExportSheet(export, onClose = { export = emptyList() }, onShare = {
+        RawExportSheet(export, model.developerMode, onClose = { export = emptyList() }, onShare = {
             share(export, true)
             export = emptyList()
         }, onFile = {

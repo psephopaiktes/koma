@@ -168,6 +168,13 @@ internal class FinderUi(val model: ShootModel) {
 @Composable
 internal fun Finder(activity: MainActivity, model: ShootModel) {
     val ui = remember { FinderUi(model) }
+    LaunchedEffect(model.finderRequested) {
+        if (model.finderRequested) {
+            ui.settings = false
+            ui.quick = false
+            model.finderRequested = false
+        }
+    }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -243,7 +250,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
                         Uri.parse("package:" + activity.packageName)))
                 }) { Text(if (denied) "カメラを許可する" else "再接続") }
                 TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
-                AboutKomaEntry(compact = true)
+                AboutKomaEntry(model, compact = true)
             }
         } else {
             if (preparing && showProgress) CircularProgressIndicator(Modifier.align(Alignment.Center))

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -31,7 +32,7 @@ internal fun installedVersion(context: Context): String {
 }
 
 @Composable
-internal fun AboutKomaEntry(compact: Boolean = false) {
+internal fun AboutKomaEntry(model: ShootModel, compact: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     if (compact) {
         TextButton(onClick = { open = true }) { Text("KOMAについて") }
@@ -49,11 +50,11 @@ internal fun AboutKomaEntry(compact: Boolean = false) {
         }
     }
     // Keep the parent sheet and its scroll position when returning via system Back.
-    if (open) AboutKomaDialog { open = false }
+    if (open) AboutKomaDialog(model) { open = false }
 }
 
 @Composable
-private fun AboutKomaDialog(onBack: () -> Unit) {
+private fun AboutKomaDialog(model: ShootModel, onBack: () -> Unit) {
     Dialog(onDismissRequest = onBack,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val context = LocalContext.current
@@ -81,12 +82,28 @@ private fun AboutKomaDialog(onBack: () -> Unit) {
                                     color = colors.onSurfaceVariant)
                             }
                         }
-                        HorizontalDivider(Modifier.padding(vertical = 24.dp))
+                        HorizontalDivider(Modifier.padding(top = 24.dp))
+                        DeveloperModeSetting(model.developerMode, model::updateDeveloperMode)
+                        HorizontalDivider(Modifier.padding(bottom = 24.dp))
                         PrivacyPolicy()
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DeveloperModeSetting(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch, onValueChange = onChange)
+        .padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("開発者モード", style = MaterialTheme.typography.titleMedium)
+            Text("ズームリングの受信状況と確認用ZIPの書き出しを表示します。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }
 

@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -23,13 +24,49 @@ private fun photo(id: Int, raw: Boolean = true): Shot {
     return Shot(dir, record, if (raw) File(dir, "capture.dng") else null)
 }
 
-class GalleryTest {
-    private fun saved(id: Int, hasRaw: Boolean = true, hasJpeg: Boolean = true): Shot {
-        val item = photo(id, hasRaw)
-        return item.copy(record = item.record.copy(phase = SavePhase.DONE,
-            uri = if (hasJpeg) "content://media/$id" else null))
-    }
+private fun saved(id: Int, hasRaw: Boolean = true, hasJpeg: Boolean = true): Shot {
+    val item = photo(id, hasRaw)
+    return item.copy(record = item.record.copy(phase = SavePhase.DONE,
+        uri = if (hasJpeg) "content://media/$id" else null))
+}
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class RawDeletionChoiceTest {
+    @Test fun onlyConfirmedCheckboxValuesCarryOverAcrossSingleAndBatchDeletes() {
+        val context = RuntimeEnvironment.getApplication()
+        val pair = saved(1)
+        val jpeg = saved(2, hasRaw = false)
+        val raw = saved(3, hasJpeg = false)
+        fun choice(request: Deletion) = RawDeletionChoice(context, request)
+        fun single() = choice(Deletion(listOf(pair)))
+        fun batch() = choice(Deletion(listOf(pair, jpeg, raw)))
+
+        val first = single()
+        assertTrue(first.available)
+        assertFalse(first.checked)
+        first.checked = true
+        assertTrue(first.confirm())
+        val cancelled = batch()
+        assertTrue(cancelled.checked)
+        cancelled.checked = false
+        assertTrue(single().checked)
+
+        for (request in listOf(Deletion(listOf(jpeg)), Deletion(listOf(raw)), Deletion(listOf(pair), rawOnly = true))) {
+            val hidden = choice(request)
+            assertFalse(hidden.available)
+            assertFalse(hidden.checked)
+            assertFalse(hidden.confirm())
+            assertTrue(single().checked)
+        }
+        val next = batch()
+        next.checked = false
+        assertFalse(next.confirm())
+        assertFalse(single().checked)
+    }
+}
+
+class GalleryTest {
     @Test fun deleteMovesToTheNextSurvivorAndHandlesEndAndEmptyPages() {
         val (newest, middle, oldest) = listOf(saved(3), saved(2), saved(1))
         val before = GalleryPhotos(listOf(newest, middle, oldest), false)

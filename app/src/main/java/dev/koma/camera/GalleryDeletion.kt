@@ -1,5 +1,6 @@
 package dev.koma.camera
 
+import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 
 internal data class DeleteTarget(val shot: Shot, val jpeg: Boolean, val raw: Boolean)
 
@@ -38,12 +40,27 @@ internal class Deletion(private val items: List<Shot>, rawOnly: Boolean = false)
     }
 }
 
+/** Each confirmation gets its own draft. Dismissing it never changes the next default. */
+internal class RawDeletionChoice(context: Context, request: Deletion) {
+    private val prefs = if (!request.rawOnly && request.raw.isNotEmpty())
+        context.getSharedPreferences("library", Context.MODE_PRIVATE) else null
+    val available get() = prefs != null
+    var checked by mutableStateOf(prefs?.getBoolean("deleteWithRaw", false) == true)
+
+    fun confirm(): Boolean {
+        if (prefs == null) return false
+        prefs.edit { putBoolean("deleteWithRaw", checked) }
+        return checked
+    }
+}
+
 @Composable
 internal fun DeleteDialog(request: Deletion, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
-    var includeRaw by remember(request) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val choice = remember(request) { RawDeletionChoice(context, request) }
     val raw = request.raw
     val rawOnly = request.rawOnly
-    val size = rawSize(LocalContext.current, raw)
+    val size = rawSize(context, raw)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (rawOnly) "RAWだけ削除しますか？" else "写真を削除しますか？") },
@@ -53,11 +70,11 @@ internal fun DeleteDialog(request: Deletion, onDismiss: () -> Unit, onConfirm: (
                     Text("RAW原本 ${raw.size}枚（$size）を完全に削除します。完成JPEGは削除しません。")
                 } else {
                     Text("KOMAの完成JPEG ${request.jpegCount}枚を端末から完全に削除します。取り込み元の写真は残ります。")
-                    if (raw.isNotEmpty()) {
+                    if (choice.available) {
                         Row(Modifier.fillMaxWidth().padding(top = 8.dp)
-                            .toggleable(includeRaw, role = Role.Checkbox) { includeRaw = it },
+                            .toggleable(choice.checked, role = Role.Checkbox) { choice.checked = it },
                             verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = includeRaw, onCheckedChange = null)
+                            Checkbox(checked = choice.checked, onCheckedChange = null)
                             Text("RAW原本 ${raw.size}枚（$size）も削除")
                         }
                     }
@@ -66,10 +83,10 @@ internal fun DeleteDialog(request: Deletion, onDismiss: () -> Unit, onConfirm: (
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(includeRaw) }) {
+            TextButton(onClick = { onConfirm(choice.confirm()) }) {
                 Text(when {
                     rawOnly -> "RAWだけ削除"
-                    includeRaw -> "JPEGとRAWを削除"
+                    choice.checked -> "JPEGとRAWを削除"
                     else -> "JPEGを削除"
                 }, color = Peach)
             }

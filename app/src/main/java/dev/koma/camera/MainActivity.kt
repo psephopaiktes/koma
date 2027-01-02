@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.IntentCompat
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -56,11 +57,7 @@ class MainActivity : ComponentActivity() {
                     }
                     Box(Modifier.fillMaxSize()) {
                         if (gallery) {
-                            Gallery(
-                                onBack = { model.incoming = emptyList(); model.gallery = false },
-                                incoming = model.incoming, onConsumed = { model.incoming = emptyList() },
-                                defaultLook = model.look
-                            )
+                            Gallery(model) { model.incoming = emptyList(); model.gallery = false }
                         } else {
                             Finder(this@MainActivity, model)
                         }
@@ -77,7 +74,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        receive(intent)
+        // Cold starts already open the finder. Only a warm start needs navigation.
+        if (intent.action == OPEN_FINDER) model.finderRequested = true else receive(intent)
     }
 
     private fun receive(intent: Intent) {
@@ -136,8 +134,17 @@ val Peach = Color(0xffffb58e)
 
 internal class ShootModel(private val app: Application) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("finder", 0)
+    var developerMode by mutableStateOf(prefs.getBoolean("developerMode", false))
+        private set
+
+    fun updateDeveloperMode(enabled: Boolean) {
+        prefs.edit { putBoolean("developerMode", enabled) }
+        developerMode = enabled
+    }
+
     var look by mutableStateOf(if (prefs.getBoolean("snap", false)) Look.SNAP else Look.CAMERA)
     var gallery by mutableStateOf(false)
+    var finderRequested by mutableStateOf(false)
     var incoming by mutableStateOf<List<Uri>>(emptyList())
     val busy get() = CaptureQueue.acquiring
     val developing get() = CaptureQueue.developing

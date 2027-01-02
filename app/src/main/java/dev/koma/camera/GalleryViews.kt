@@ -432,7 +432,8 @@ internal fun GalleryEditor(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RawExportSheet(
-    shots: List<Shot>, onClose: () -> Unit, onShare: () -> Unit, onFile: () -> Unit, onBundle: () -> Unit
+    shots: List<Shot>, developerMode: Boolean, onClose: () -> Unit, onShare: () -> Unit,
+    onFile: () -> Unit, onBundle: () -> Unit
 ) {
     val c = LocalContext.current
     ModalBottomSheet(onDismissRequest = onClose, containerColor = GalleryPanel,
@@ -447,12 +448,14 @@ internal fun RawExportSheet(
             OutlinedButton(onClick = onFile, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
                 Text(if (shots.size == 1) "ファイルに保存" else "フォルダに保存")
             }
-            HorizontalDivider()
-            Text("撮影テスト用に、DNG原本・端末にある完成JPEG・撮影設定をまとめます（最大4枚）。" +
-                "原本には位置情報が残る場合があります。保存先によってはクラウドに同期されます。",
-                color = GalleryGrey, fontSize = 13.sp, lineHeight = 19.sp)
-            TextButton(onClick = onBundle, enabled = FieldBundle.eligible(shots),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("確認用ZIPを保存") }
+            if (developerMode) {
+                HorizontalDivider()
+                Text("撮影テスト用に、DNG原本・端末にある完成JPEG・撮影設定をまとめます（最大4枚）。" +
+                    "原本には位置情報が残る場合があります。保存先によってはクラウドに同期されます。",
+                    color = GalleryGrey, fontSize = 13.sp, lineHeight = 19.sp)
+                TextButton(onClick = onBundle, enabled = FieldBundle.eligible(shots),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("確認用ZIPを保存") }
+            }
         }
     }
 }

@@ -394,8 +394,10 @@ internal fun SettingsContent(ui: FinderUi) {
                     store("reverseRing", it)
                 }
             }
-            Text("ズームリング　${ui.ringStatus.label}", Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall,
-                color = Color.LightGray)
+            if (ui.model.developerMode) {
+                Text("ズームリング　${ui.ringStatus.label}", Modifier.padding(start = 36.dp),
+                    style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+            }
         }
         Spacer(Modifier.height(12.dp))
         SettingLabel("セルフタイマー", painterResource(R.drawable.ic_timer))
@@ -406,15 +408,8 @@ internal fun SettingsContent(ui: FinderUi) {
                     Modifier.weight(1f)) { ui.timer = seconds }
             }
         }
-        Spacer(Modifier.height(18.dp))
-        Text("タップでピントを合わせ、上下にスワイプして明るさを調整します。ダブルタップでAE/AFを固定・解除できます。",
-            style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
-        Spacer(Modifier.height(14.dp))
-        TextButton(onClick = { ui.settings = false; ui.model.gallery = true }) {
-            Text("最近の撮影・写真の取り込み")
-        }
-        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-        AboutKomaEntry()
+        HorizontalDivider(Modifier.padding(top = 24.dp, bottom = 8.dp))
+        AboutKomaEntry(ui.model)
         Spacer(Modifier.height(20.dp))
     }
 }
