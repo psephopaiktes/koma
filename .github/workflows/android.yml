@@ -35,11 +35,18 @@ jobs:
         if: github.event_name != 'pull_request'
         timeout-minutes: 12
         run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           sdkmanager "emulator" "system-images;android-33;default;x86_64"
           echo no | avdmanager create avd -n koma -k "system-images;android-33;default;x86_64"
-          sudo setfacl -m u:"$(whoami)":rw /dev/kvm
+          if [ ! -w /dev/kvm ]; then
+            sudo chown "$(id -u)" /dev/kvm
+          fi
           "$ANDROID_HOME/emulator/emulator" @koma -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -camera-back emulated &
           trap 'adb emu kill || true' EXIT
-          adb wait-for-device
+          timeout 120 adb wait-for-device
           until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done
-          ./gradlew --no-daemon connectedDebugAndroidTest
+          adb shell input keyevent 82
+          ./gradlew --no-daemon connectedDebugAndroidTest || {
+            adb logcat -d -s AndroidRuntime:E TestRunner:E CameraService:E | tail -100
+            exit 1
+          }
