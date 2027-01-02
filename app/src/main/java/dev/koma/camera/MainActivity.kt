@@ -128,8 +128,10 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
     val revision get() = CaptureQueue.revision
-    // Only the retention preference is scoped to this session. Never save this flag to preferences or saved state.
+    // Session choices survive a trip to the gallery, but never a fresh launch.
     var keepRaw by mutableStateOf(false)
+    var cameraFlash by mutableStateOf(Flash.OFF)
+    var snapFlash by mutableStateOf(Flash.ON)
     var asked = false
     private var shownFallback = false
 

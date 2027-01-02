@@ -1,0 +1,63 @@
+name: KOMA beta
+on:
+  push:
+    branches: [main]
+    paths: ['dist/beta/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the tested Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r run unsigned signed < dist/beta/metadata
+          [[ $run =~ ^[1-9][0-9]*$ && $unsigned =~ ^[0-9a-f]{64}$ && $signed =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
+            --jq '.path == ".github/workflows/android.yml" and .head_branch == "main" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' | grep -Fx true
+          gh run download "$run" --name KOMA-unsigned --dir "$RUNNER_TEMP/koma-beta"
+      - name: Restore and verify the signed APK
+        id: apk
+        run: |
+          set -euo pipefail
+          read -r run unsigned signed < dist/beta/metadata
+          cd "$RUNNER_TEMP/koma-beta"
+          echo "$unsigned  app-beta-unsigned.apk" | sha256sum -c -
+          mv app-beta-unsigned.apk KOMA.apk
+          git init -q
+          git apply "$GITHUB_WORKSPACE/dist/beta/signed.patch"
+          echo "$signed  KOMA.apk" | sha256sum -c -
+          export PATH="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1):$PATH"
+          cert=$(apksigner verify --print-certs KOMA.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+          [[ $cert == 0a64b8da5db706e532f61c768cb364489bf887b4e3fae2f8e7ec44a78fb1719f ]]
+          version=$(aapt dump badging KOMA.apk | sed -n "s/^package: name='dev[.]koma[.]camera[.]beta' .*versionName='\([^']*\)'.*/\1/p")
+          [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Test signed install and in-place reinstall on API 33
+        run: |
+          set -euo pipefail
+          source scripts/emulator.sh
+          apk="$RUNNER_TEMP/koma-beta/KOMA.apk"
+          app=dev.koma.camera.beta
+          adb install "$apk"
+          adb shell pm grant "$app" android.permission.CAMERA
+          adb install -r "$apk"
+          adb shell dumpsys package "$app" | grep -F 'android.permission.CAMERA: granted=true'
+          adb shell am start -W -n "$app/dev.koma.camera.MainActivity" | grep -F 'Status: ok'
+          sleep 3
+          adb shell pidof "$app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KOMA-${{ steps.apk.outputs.version }}
+          path: ${{ runner.temp }}/koma-beta/KOMA.apk
+          if-no-files-found: error
+          retention-days: 30

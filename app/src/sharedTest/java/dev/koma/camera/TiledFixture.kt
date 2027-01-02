@@ -6,7 +6,7 @@ import java.nio.ByteOrder
 
 /** Same pixels and EXIF as BayerFixture, stored as six lossless JPEG tiles. */
 internal object TiledFixture {
-    fun bytes(): ByteArray {
+    fun bytes(flash: Int? = null): ByteArray {
         val original = BayerFixture.bytes()
         val b = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN)
         val tags = (0 until b.getShort(8).toInt()).associate { index ->
@@ -29,6 +29,7 @@ internal object TiledFixture {
         b.putInt(1204, 10)
         tag(33437, 5, 1200)
         tag(41989, 3, 24)
+        flash?.let { tag(37385, 3, it) }
         val offsets = start - 48
         val lengths = start - 24
         tag(259, 3, 7)

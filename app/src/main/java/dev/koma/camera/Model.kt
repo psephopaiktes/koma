@@ -11,15 +11,25 @@ enum class Ratio(val long: Int, val short: Int) {
     fun aspect(horizontal: Boolean) = if (horizontal) long.toFloat()/short else short.toFloat()/long
 }
 
+/** Metering from the still capture result. Missing fields are unknown, not requested settings. */
+data class ShotLight(
+    val aperture: Double?,
+    val seconds: Double?,
+    val iso: Int?,
+    val fired: Boolean?,
+    val compensation: Float?
+)
+
 data class Recipe(
     val look: Look,
     val ratio: Ratio,
     val keepRaw: Boolean = false, // Archive the source after save. Never selects capture inputs.
     // Extra crop relative to the full source. Snap uses a 3:2 base BEFORE ratio crop.
     val crop: Float = 1f,
-    val ev: Float = 0f, // Already applied in capture, for metadata only
+    val ev: Float = 0f, // Requested AE offset, fallback if the result omits compensation
     val imported: Boolean = false,
-    val editEv: Float = 0f
+    val editEv: Float = 0f,
+    val light: ShotLight? = null
 )
 
 data class Lens(val id: String, val mm: Int)

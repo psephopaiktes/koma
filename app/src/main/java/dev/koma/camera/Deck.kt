@@ -154,7 +154,7 @@ private fun FlashControl(ui: FinderUi) {
         Flash.AUTO -> R.drawable.ic_flash_auto to "フラッシュ 自動"
         Flash.ON -> R.drawable.ic_flash_on to "フラッシュ オン"
     }
-    val enabled = !ui.frozen && ui.state.ready && ui.state.flash
+    val enabled = ui.canChangeFlash
     val color = when {
         !enabled -> Color.Gray
         ui.flash == Flash.ON || (ui.flash == Flash.AUTO && ui.state.dark) -> Peach
@@ -162,7 +162,9 @@ private fun FlashControl(ui: FinderUi) {
     }
     IconButton(onClick = { ui.flash = Flash.entries[(ui.flash.ordinal + 1) % Flash.entries.size] },
         modifier = Modifier.size(48.dp).panel(), enabled = enabled) {
-        Icon(painterResource(icon), description, tint = color)
+        Icon(painterResource(icon),
+            if (ui.state.ready && !ui.state.flash) "フラッシュ非対応" else description,
+            tint = color)
     }
 }
 
@@ -240,20 +242,27 @@ private fun Fold(ui: FinderUi) {
 @Composable
 internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
     val insets = WindowInsets.safeDrawing
-    if (ui.expanded) {
+    // Snap can open with flash on and the controls folded. Keep its current
+    // state visible and reachable at the same position in both layouts.
+    if (ui.showFlash) {
         if (!horizontal) {
             Row(Modifier.align(Alignment.TopCenter).windowInsetsPadding(insets)
                 .padding(horizontal = 12.dp, vertical = 12.dp).widthIn(max = 490.dp).fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 FlashControl(ui)
-                RawSwitch(ui)
-                Adjust(ui)
+                if (ui.expanded) {
+                    RawSwitch(ui)
+                    Adjust(ui)
+                }
             }
         } else {
             Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(insets).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FlashControl(ui); Adjust(ui) }
-                RawSwitch(ui)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlashControl(ui)
+                    if (ui.expanded) Adjust(ui)
+                }
+                if (ui.expanded) RawSwitch(ui)
             }
         }
     }
@@ -292,8 +301,11 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
         if (!ui.snap && ui.crop > 1.01f) add(String.format(Locale.US, "クロップ %.1f×", ui.crop))
         if (ui.exposure != 0f) add(String.format(Locale.US, "%+.1f EV", ui.exposure))
     }
+    // Preserve a tap target on each side of the centered status when folded.
+    val sideInset = if (!ui.expanded && ui.showFlash) 72.dp else 0.dp
     if (info.isNotEmpty()) Text(info.joinToString("   "), Modifier.align(Alignment.TopCenter)
         .windowInsetsPadding(insets).padding(top = if (horizontal || !ui.expanded) 14.dp else 74.dp)
+        .widthIn(max = 490.dp).padding(horizontal = sideInset)
         .panel().padding(horizontal = 12.dp, vertical = 5.dp), color = Color.White, fontSize = 12.sp)
 }
 

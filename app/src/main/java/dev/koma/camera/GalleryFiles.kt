@@ -60,7 +60,8 @@ internal fun readDraft(c: Context, uri: Uri?, shot: Shot?, look: Look): Draft {
         }
         val src = if (raw) Source(null, file) else Source(file, null)
         val recipe = shot?.record?.recipe?.copy(
-            keepRaw = false, imported = true, crop = if (raw) shot.record.recipe.crop else 1f, editEv = 0f
+            keepRaw = false, imported = true, crop = if (raw) shot.record.recipe.crop else 1f, editEv = 0f,
+            light = if (raw) shot.record.recipe.light else null
         ) ?: Recipe(look, if (look == Look.CAMERA) Ratio.SENSOR else Ratio.FILM, imported = true)
         return Draft(dir, src, shot, format, recipe)
     } catch (e: Throwable) {
@@ -76,6 +77,8 @@ internal fun shotInformation(c: Context, shot: Shot): String {
         ?: shot.raw?.inputStream()
     val exif = input?.use { ExifInterface(it) } ?: return ""
     fun attr(tag: String) = exif.getAttribute(tag)?.take(64)
+    val fired = shot.record.recipe.light?.fired ?: exif.getAttributeInt(ExifInterface.TAG_FLASH, -1)
+        .takeIf { it in 0..127 }?.let { it and 1 != 0 }
     return listOfNotNull(
         attr(ExifInterface.TAG_DATETIME_ORIGINAL),
         attr(ExifInterface.TAG_MODEL),
@@ -90,7 +93,8 @@ internal fun shotInformation(c: Context, shot: Shot): String {
         attr(ExifInterface.TAG_FOCAL_LENGTH)?.let {
             exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)
                 .takeIf { it > 0 }?.let { mm -> "$mm mm" }
-        }
+        },
+        fired?.let { if (it) "発光あり" else "発光なし" }
     ).joinToString("   ")
 }
 

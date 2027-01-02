@@ -88,6 +88,50 @@ internal object BayerFixture {
 }
 
 abstract class RawContract {
+    @Test fun snapHonorsActualFlashAndMeteringAcrossPreviewAndFinalRaw() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "snap").toFile()
+        try {
+            val dng = File(dir, "capture.dng")
+            val out = File(dir, "result.jpg")
+            val source = Source(null, dng)
+            val snap = Recipe(Look.SNAP, Ratio.SQUARE)
+            val measurement = ShotLight(1.67, 0.01, 388, false, 0f)
+            fun green(bitmap: android.graphics.Bitmap): Double {
+                var sum = 0L
+                for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+                    sum += (bitmap.getPixel(x, y) ushr 8) and 255
+                }
+                val mean = sum.toDouble() / (bitmap.width * bitmap.height)
+                bitmap.recycle()
+                return mean
+            }
+            fun render(recipe: Recipe, flag: Int): Double {
+                val before = TiledFixture.bytes(flash = flag)
+                dng.writeBytes(before)
+                val sample = green(Render.preview(source, recipe))
+                assertTrue(Render.develop(source, out, recipe).usedRaw)
+                val saved = green(checkNotNull(BitmapFactory.decodeFile(out.path)))
+                assertEquals(sample, saved, 6.0)
+                assertEquals(flag, Exif(out).getAttributeInt(Exif.TAG_FLASH, -1))
+                assertArrayEquals(before, dng.readBytes())
+                return saved
+            }
+            // EXIF bit 0 is the flash return, regardless of the requested mode bits.
+            val daylight = render(snap.copy(imported = true), 24)
+            val flash = render(snap.copy(imported = true), 25)
+            assertTrue(flash > daylight + 10)
+            val dark = render(snap.copy(light = measurement), 24)
+            assertTrue(daylight > dark + 10)
+            assertEquals(dark, render(snap.copy(light = measurement, keepRaw = true), 24), 0.0)
+            assertEquals(flash, render(snap.copy(light = measurement.copy(fired = true)), 25), 0.0)
+            val camera = snap.copy(look = Look.CAMERA)
+            assertEquals(render(camera, 24), render(camera.copy(light = measurement), 24), 0.0)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun tiledLosslessBayerDevelopsWithoutUsingTheCaptureJpeg() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "tiled").toFile()

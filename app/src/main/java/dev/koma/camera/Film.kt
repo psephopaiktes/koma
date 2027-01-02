@@ -127,7 +127,10 @@ internal class Film(
     baselineEv: Double = 0.0
 ) {
     private val snap = recipe.look == Look.SNAP
-    private val multiplier = 2.0.pow(baselineEv + recipe.editEv.coerceIn(-5f, 5f)).toFloat()
+    private val exposure = SnapExposure.forShot(recipe, raw)
+    private val multiplier = 2.0.pow(
+        baselineEv + recipe.editEv.coerceIn(-5f, 5f) + (exposure?.stops ?: 0.0)
+    ).toFloat()
     private val gateW = (frame.gateWidth * frame.sampleScale).roundToInt()
     private val gateH = (frame.gateHeight * frame.sampleScale).roundToInt()
     private val x0 = (gateW - frame.width) / 2
@@ -138,8 +141,9 @@ internal class Film(
     // toe and shoulder. Display sources already have a shoulder; avoid applying it twice.
     internal fun tone(x: Float): Float {
         if (raw) {
-            return if (snap) x * (x + 0.12f) / (x * (x + 0.38f) + 0.195f)
-            else x * (x + 0.28f) / (x * (x + 0.545f) + 0.24f)
+            if (!snap) return x * (x + 0.28f) / (x * (x + 0.545f) + 0.24f)
+            val h = exposure?.printLight(x) ?: x
+            return h * (h + 0.12f) / (h * (h + 0.38f) + 0.195f)
         }
         val v = if (multiplier > 1f) x / (1f + (1f - 1f / multiplier) * x) else x.coerceAtMost(1f)
         return if (snap) v + v * (1f - v) * (v - 0.32f) * 0.6f

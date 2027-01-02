@@ -49,12 +49,13 @@ object Render {
                 RandomAccessFile(source.dng, "r").use { file ->
                     val dng = Dng(file)
                     val frame = RenderFrame(dng.crop, recipe, true, preview)
-                    val film = Film(frame, recipe, true, seed(source.dng), dng.exposure)
+                    val tags = dng.exposureTags()
+                    val measured = meteredRecipe(recipe, source, tags)
+                    val film = Film(frame, measured, true, seed(source.dng), dng.exposure)
                     val bayer = DngBayer(dng, frame.area)
                     val proxy = preview && frame.area.width / 2 >= frame.width &&
                         frame.area.height / 2 >= frame.height
                     val resize = ResizeRows(frame, proxy, if (proxy) bayer::preview else bayer::read)
-                    val tags = if (preview) null else dng.exposureTags()
                     return Result(draw(frame, dng.orientation, film, resize::row), true, tags = tags)
                 }
             } catch (e: Exception) {
@@ -97,7 +98,7 @@ object Render {
         }
         try {
             check(bitmap.width == frame.width && bitmap.height == frame.height) { "写真の向きを確認できません" }
-            val film = Film(frame, recipe, false, seed(file))
+            val film = Film(frame, meteredRecipe(recipe, source, null), false, seed(file))
             val pixels = IntArray(frame.width)
             val result = draw(frame, 1, film) { y, line ->
                 bitmap.getPixels(pixels, 0, frame.width, 0, y, frame.width, 1)
@@ -112,6 +113,34 @@ object Render {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    // Camera2 reports sensor ISO, which may differ from the companion JPEG's ISO.
+    // Older captures and imported DNGs can carry metadata in IFD0 or in ExifIFD.
+    private fun meteredRecipe(recipe: Recipe, source: Source, tags: DngExposure?): Recipe {
+        if (recipe.look != Look.SNAP || (tags == null && recipe.imported)) return recipe
+        val shot = recipe.light
+        if (shot?.fired != null && shot.iso != null && shot.seconds != null && shot.aperture != null &&
+            tags != null) return recipe
+        fun read(file: File?): Exif? = file?.let { runCatching { Exif(it) }.getOrNull() }
+        return runCatching {
+            val raw = tags != null
+            val dng by lazy { if (raw) read(source.dng) else null }
+            val jpeg by lazy { read(source.jpeg) }
+            fun Exif.number(tag: String) = getAttributeDouble(tag, 0.0).takeIf { it.isFinite() && it > 0 }
+            fun Exif.flash() = getAttributeInt(Exif.TAG_FLASH, -1).takeIf { it in 0..127 }
+            val fired = shot?.fired ?: (tags?.flash ?: dng?.flash() ?: jpeg?.flash())?.let { it and 1 != 0 }
+            val isoTag = Exif.TAG_PHOTOGRAPHIC_SENSITIVITY
+            fun readNumber(value: Double?, tag: String) = value ?: dng?.number(tag) ?: jpeg?.number(tag)
+            val light = ShotLight(
+                readNumber(shot?.aperture ?: tags?.aperture, Exif.TAG_F_NUMBER),
+                readNumber(shot?.seconds ?: tags?.seconds, Exif.TAG_EXPOSURE_TIME),
+                if (raw) shot?.iso ?: tags?.iso ?: dng?.number(isoTag)?.toInt() ?: jpeg?.number(isoTag)?.toInt()
+                else jpeg?.number(isoTag)?.toInt() ?: shot?.iso,
+                fired, shot?.compensation
+            )
+            recipe.copy(light = light)
+        }.getOrDefault(recipe)
     }
 
     private fun seed(file: File): Int = RandomAccessFile(file, "r").use {
@@ -178,6 +207,7 @@ object Render {
             fill(Exif.TAG_PHOTOGRAPHIC_SENSITIVITY, tags.iso)
             fill(Exif.TAG_EXPOSURE_TIME, tags.seconds)
             fill(Exif.TAG_F_NUMBER, tags.aperture)
+            fill(Exif.TAG_FLASH, tags.flash)
             fill(Exif.TAG_FOCAL_LENGTH, tags.focalLength)
             if (keepEquivalent) fill(Exif.TAG_FOCAL_LENGTH_IN_35MM_FILM, tags.equivalent)
         }

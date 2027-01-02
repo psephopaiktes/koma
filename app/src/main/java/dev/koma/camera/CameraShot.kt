@@ -2,6 +2,7 @@ package dev.koma.camera
 
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
@@ -14,6 +15,17 @@ import android.view.Surface
 import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
+
+/** A shared flash may be reported by the logical device alone. Never infer firing from the AE mode. */
+internal fun flashFired(physical: Int?, logical: Int?, available: Boolean?): Boolean? {
+    val states = listOfNotNull(physical, logical)
+    return when {
+        states.any { it == CaptureResult.FLASH_STATE_FIRED || it == CaptureResult.FLASH_STATE_PARTIAL } -> true
+        available == false || states.any { it == CaptureResult.FLASH_STATE_UNAVAILABLE ||
+            it == CaptureResult.FLASH_STATE_CHARGING || it == CaptureResult.FLASH_STATE_READY } -> false
+        else -> null
+    }
+}
 
 /**
  * Single shot, serialized on the camera thread. A buffer may arrive before its result,
@@ -104,6 +116,26 @@ internal class CameraShot(
         return total.physicalCameraTotalResults[id]
     }
 
+    private fun metering(total: TotalCaptureResult): ShotLight {
+        val id = lens.physicalId ?: total[CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID]
+        val sensor = id?.let { total.physicalCameraTotalResults[it] }
+        fun <T : Any> measured(key: CaptureResult.Key<T>): T? = sensor?.get(key) ?: total[key]
+        fun compensation(result: CaptureResult?, info: CameraCharacteristics): Float? {
+            val index = result?.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION) ?: return null
+            if (index == 0) return 0f
+            val step = info[CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP]?.toFloat() ?: return null
+            return (index * step).takeIf { step > 0 && it.isFinite() }
+        }
+        return ShotLight(
+            aperture = measured(CaptureResult.LENS_APERTURE)?.takeIf { it.isFinite() && it > 0 }?.toDouble(),
+            seconds = measured(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0 }?.div(1e9),
+            iso = measured(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 },
+            fired = flashFired(sensor?.get(CaptureResult.FLASH_STATE), total[CaptureResult.FLASH_STATE],
+                lens.parent[CameraCharacteristics.FLASH_INFO_AVAILABLE]),
+            compensation = compensation(sensor, lens.info) ?: compensation(total, lens.parent)
+        )
+    }
+
     private fun matches(image: Image): Boolean =
         image.timestamp == metadata()?.get(CaptureResult.SENSOR_TIMESTAMP) ||
             image.timestamp == result?.get(CaptureResult.SENSOR_TIMESTAMP) || image.timestamp == started
@@ -123,6 +155,15 @@ internal class CameraShot(
         worker.removeCallbacks(timeout)
         val jpeg = pending.firstOrNull { it.format == ImageFormat.JPEG && matches(it) }
         val raw = pending.firstOrNull { it.format == ImageFormat.RAW_SENSOR && matches(it) }
+        if (jpeg != null || raw != null) result?.let { total ->
+            try {
+                SaveRecord.recordLight(dir, metering(total))
+            } catch (_: Exception) {
+                Log.w("KOMA", "Capture metering unavailable")
+            } catch (_: AssertionError) {
+                Log.w("KOMA", "Invalid camera metering data")
+            }
+        }
         val jpgFile = jpeg?.let { write("capture.jpg") { file -> saveJpeg(file, it) } }
         val rawFile = if (raw != null && metadata() != null) write("capture.dng") { file ->
             try {

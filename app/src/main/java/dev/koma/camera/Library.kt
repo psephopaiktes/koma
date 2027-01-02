@@ -99,7 +99,7 @@ object Library {
         if (!File(dir, SaveRecord.RECORD).exists()) {
             val inputs = listOfNotNull(source.jpeg, source.dng)
             require(inputs.isNotEmpty() && inputs.all { it.parentFile == dir }) { "入力画像が見つかりません" }
-            SaveRecord(recipe, source.jpeg?.name, source.dng?.name).persist(dir)
+            SaveRecord(SaveRecord.captureRecipe(dir, recipe), source.jpeg?.name, source.dng?.name).persist(dir)
         }
         val warning = try {
             resumeSave(context, dir)

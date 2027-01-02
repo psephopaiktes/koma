@@ -11,11 +11,20 @@ android {
         applicationId 'dev.koma.camera'
         minSdk 31
         targetSdk 36
-        versionCode 4
-        versionName '0.1.0-alpha04'
+        versionCode 5
+        versionName '0.1.0-alpha05'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildTypes { debug { applicationIdSuffix '.preview4' } }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+        // Stable install identity for all sideloaded previews. Sign outside CI.
+        beta {
+            initWith release
+            applicationIdSuffix '.beta'
+            matchingFallbacks = ['release']
+            signingConfig = null
+        }
+    }
     buildFeatures { compose true }
     testOptions { unitTests.includeAndroidResources = true }
     sourceSets {

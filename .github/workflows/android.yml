@@ -2,6 +2,7 @@ name: Android
 on:
   push:
     branches: [main]
+    paths-ignore: ['dist/beta/**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -24,49 +25,22 @@ jobs:
           cache: gradle
       - uses: gradle/actions/wrapper-validation@v4
       - name: Build and test
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleBeta
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
-          name: KOMA-0.1.0-alpha04
-          path: app/build/outputs/apk/debug/*.apk
+          name: KOMA-unsigned
+          path: app/build/outputs/apk/beta/app-beta-unsigned.apk
+          if-no-files-found: error
           retention-days: 14
       - name: Run device tests on API 33
         if: github.event_name != 'pull_request'
         timeout-minutes: 12
         run: |
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
-          sdkmanager "emulator" "system-images;android-33;default;x86_64"
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
-          mkdir -p "$ANDROID_AVD_HOME/koma.avd"
-          echo "path=$ANDROID_AVD_HOME/koma.avd" > "$ANDROID_AVD_HOME/koma.ini"
-          cat > "$ANDROID_AVD_HOME/koma.avd/config.ini" <<'AVD'
-          AvdId=koma
-          abi.type=x86_64
-          hw.cpu.arch=x86_64
-          hw.cpu.ncore=2
-          hw.ramSize=2048
-          hw.lcd.width=720
-          hw.lcd.height=1520
-          hw.lcd.density=320
-          hw.camera.back=emulated
-          disk.dataPartition.size=3072M
-          image.sysdir.1=system-images/android-33/default/x86_64/
-          tag.id=default
-          AVD
-          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx koma
-          if [ ! -w /dev/kvm ]; then
-            sudo chown "$(id -u)" /dev/kvm
-          fi
-          adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd koma -no-metrics -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -camera-back emulated &
-          trap 'adb emu kill || true' EXIT
-          timeout 90 adb wait-for-device
-          until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done
-          adb shell input keyevent 82
+          source scripts/emulator.sh
           adb install -t app/build/outputs/apk/debug/app-debug.apk
           adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-          adb shell am instrument -w dev.koma.camera.preview4.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/instrumentation.txt"
+          adb shell am instrument -w dev.koma.camera.debug.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/instrumentation.txt"
           adb logcat -d -s KOMA:I | tail -30
           grep -Eq '^OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/instrumentation.txt" || {
             adb logcat -d -s AndroidRuntime:E TestRunner:E CameraService:E | tail -100

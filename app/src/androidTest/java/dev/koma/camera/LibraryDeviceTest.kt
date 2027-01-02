@@ -25,6 +25,8 @@ class LibraryDeviceTest {
             val dng = File(dir, "capture.dng")
             val jpeg = File(dir, "capture.jpg")
             try {
+                val light = ShotLight(1.67, .01, 388, true, 0f)
+                SaveRecord.recordLight(dir, light)
                 // A solid, landscape JPEG cannot produce the rotated dark/light split of the DNG.
                 val flat = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
                 flat.eraseColor(0xff808080.toInt())
@@ -49,6 +51,13 @@ class LibraryDeviceTest {
                 assertNull(shot.record.warning)
                 assertNull(shot.record.jpeg)
                 assertEquals(retain, shot.record.recipe.keepRaw)
+                assertEquals(light, shot.record.recipe.light)
+                val draft = readDraft(context, null, shot, Look.CAMERA)
+                try {
+                    assertEquals(if (retain) light else null, draft.initial.light)
+                } finally {
+                    Library.cancel(draft.dir)
+                }
                 assertFalse(dir.exists())
                 val expected = if (retain) setOf(SaveRecord.RECORD, dng.name) else setOf(SaveRecord.RECORD)
                 assertEquals(expected, saved.list()?.toSet())

@@ -18,7 +18,7 @@ internal data class Area(val x: Int, val y: Int, val width: Int, val height: Int
 // AndroidX ExifInterface expects these fields in a separate ExifIFD.
 internal data class DngExposure(
     val taken: String?, val iso: Int?, val seconds: Double?, val aperture: Double?,
-    val focalLength: String?, val equivalent: Int?
+    val focalLength: String?, val equivalent: Int?, val flash: Int? = null
 )
 
 // Classic TIFF Bayer, uncompressed strips or lossless JPEG tiles/strips.
@@ -140,7 +140,8 @@ internal class Dng(private val input: RandomAccessFile) {
                 if (numerator > 0 && denominator > 0) "$numerator/$denominator" else null
             }
         }.getOrNull()
-        return DngExposure(taken, integer(34855), positive(33434), positive(33437), focal, integer(41989))
+        val flash = runCatching { ints(37385, 1)?.single()?.takeIf { it in 0..127 } }.getOrNull()
+        return DngExposure(taken, integer(34855), positive(33434), positive(33437), focal, integer(41989), flash)
     }
 
     private val bits = raw.number(258)

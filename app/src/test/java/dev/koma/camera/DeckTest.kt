@@ -4,7 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Looper
-import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +46,10 @@ class DeckTest {
             val primary = Lens("primary",23)
             ui.state = CameraState(lenses = listOf(Lens("wide",14),primary,Lens("tele",85)),
                 lens = primary, ready = true, raw = true, flash = true)
-            activity.setContent {
+            // Use a new composition instead of reusing MainActivity's permission screen.
+            val finder = ComposeView(activity)
+            activity.setContentView(finder)
+            finder.setContent {
                 MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = if (ui.snap) Peach else Mint)) {
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                         listOf(Color(0xff497187),Color(0xffadc4c9),Color(0xff415964))))) {
@@ -57,6 +60,7 @@ class DeckTest {
             }
             val previews = mutableSetOf<Int>()
             fun inspect(name: String) {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
                 main.idleFor(Duration.ofMillis(700))
                 val root = activity.window.decorView
                 assertTrue(root.width > 0 && root.height > root.width)
@@ -72,6 +76,7 @@ class DeckTest {
             val icon = activity.getDrawable(R.mipmap.ic_launcher) as AdaptiveIconDrawable
             assertNotNull(icon.monochrome)
             assertFalse(model.keepRaw)
+            assertEquals(Flash.OFF, ui.flash)
             ui.flash = Flash.AUTO
             inspect("camera")
             val before = ui.recipe()
@@ -88,6 +93,7 @@ class DeckTest {
             ui.choose(Ratio.PRINT)
             ui.switch(Look.SNAP)
             assertEquals(Ratio.FILM,ui.ratio)
+            assertEquals(Flash.ON, ui.flash)
             assertTrue(ui.retainOriginal)
             inspect("snap")
             ui.choose(Ratio.WIDE)
@@ -97,14 +103,69 @@ class DeckTest {
             assertEquals(retained.copy(keepRaw = false), ui.recipe())
             assertTrue(ui.state.raw)
             ui.toggle()
+            assertTrue(ui.showFlash)
             inspect("folded")
             ui.switch(Look.CAMERA)
+            assertFalse(ui.showFlash)
             assertTrue(ui.state.ready)
+            assertEquals(Flash.AUTO, ui.flash)
             assertEquals(Ratio.PRINT, ui.ratio)
             val restored = FinderUi(model)
             assertFalse(restored.expanded)
             restored.switch(Look.SNAP)
             assertEquals(Ratio.WIDE, restored.ratio)
+        }
+    }
+
+    @Test fun flashIsIndependentPerLookForOneSessionAndSurvivesTemporaryUnavailableLenses() {
+        val main = Lens("primary", 23)
+        val ready = CameraState(listOf(main), main, ready = true, raw = true, flash = true)
+        Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().use {
+            val model = ViewModelProvider(it.get())[ShootModel::class.java]
+            repeat(20) {
+                if (model.busy) Thread.sleep(50)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            }
+            assertFalse(model.busy)
+            val ui = FinderUi(model).apply { updateCamera(ready) }
+            ui.flash = Flash.AUTO
+            ui.switch(Look.SNAP)
+            assertEquals(Flash.ON, ui.flash)
+            ui.changeRaw(true)
+            assertEquals(Flash.ON, ui.flash)
+            ui.toggle()
+            assertTrue(ui.showFlash)
+            ui.updateCamera(ready.copy(flash = false))
+            assertFalse(ui.showFlash)
+            assertEquals(Flash.OFF, ui.flash)
+            assertFalse(ui.canChangeFlash)
+            ui.flash = Flash.AUTO
+            ui.updateCamera(ready)
+            assertEquals(Flash.ON, ui.flash)
+            ui.flash = Flash.OFF
+            assertTrue(ui.showFlash)
+            assertTrue(ui.canChangeFlash)
+            ui.switch(Look.CAMERA)
+            assertEquals(Flash.AUTO, ui.flash)
+            ui.switch(Look.SNAP)
+            assertEquals(Flash.OFF, ui.flash)
+            val restored = FinderUi(model).apply { updateCamera(ready) }
+            assertEquals(Flash.OFF, restored.flash)
+            restored.switch(Look.CAMERA)
+            assertEquals(Flash.AUTO, restored.flash)
+            restored.switch(Look.SNAP)
+            assertTrue(restored.retainOriginal)
+        }
+        // The last look is persisted, unlike the user's flash overrides.
+        Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().use {
+            val model = ViewModelProvider(it.get())[ShootModel::class.java]
+            val ui = FinderUi(model).apply { updateCamera(ready) }
+            assertTrue(ui.snap)
+            assertFalse(ui.expanded)
+            assertTrue(ui.showFlash)
+            assertEquals(Flash.ON, ui.flash)
+            ui.switch(Look.CAMERA)
+            assertEquals(Flash.OFF, ui.flash)
         }
     }
 

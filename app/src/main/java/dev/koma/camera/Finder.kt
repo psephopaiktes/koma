@@ -45,7 +45,6 @@ internal class FinderUi(val model: ShootModel) {
     var overhead by mutableStateOf(prefs.getBoolean("overhead", true))
     var timer by mutableIntStateOf(0)
     var remaining by mutableIntStateOf(0)
-    var flash by mutableStateOf(Flash.OFF)
     var exposure by mutableFloatStateOf(0f)
     var zoom by mutableFloatStateOf(1f)
     var preferred by mutableStateOf(prefs.getString("lens", null))
@@ -55,6 +54,19 @@ internal class FinderUi(val model: ShootModel) {
     var engine by mutableStateOf<KomaCamera?>(null)
     val snap get() = model.look == Look.SNAP
     val frozen get() = model.busy || remaining > 0
+    val showFlash get() = expanded || (snap && state.ready && state.flash)
+    val canChangeFlash get() = !frozen && state.ready && state.flash
+    // An unavailable lens must not overwrite the choice for the next capable lens.
+    var flash: Flash
+        get() = when {
+            !state.ready || !state.flash -> Flash.OFF
+            snap -> model.snapFlash
+            else -> model.cameraFlash
+        }
+        set(value) {
+            if (!canChangeFlash) return
+            if (snap) model.snapFlash = value else model.cameraFlash = value
+        }
     val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
         else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
     val retainOriginal get() = model.keepRaw && state.ready && state.raw
@@ -73,7 +85,6 @@ internal class FinderUi(val model: ShootModel) {
             model.notice = "このレンズではRAWを取得できません。JPEGのみ保存します"
         }
         state = next
-        if (next.ready && !next.flash) flash = Flash.OFF
     }
 
     fun toggle() {
@@ -99,7 +110,6 @@ internal class FinderUi(val model: ShootModel) {
         ratio = readRatio(look)
         zoom = 1f
         exposure = 0f
-        flash = Flash.OFF
         target = null
         prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
         if (next != state.lens?.id) {
@@ -159,7 +169,6 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         if (!active) {
             ui.remaining = 0
             ui.target = null
-            ui.flash = Flash.OFF
             ui.exposure = 0f
         } else if (!activity.permitted && !model.asked) {
             model.asked = true

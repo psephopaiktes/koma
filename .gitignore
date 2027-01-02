@@ -12,3 +12,4 @@ local.properties
 *.dng
 .DS_Store
 captures/
+*.pass

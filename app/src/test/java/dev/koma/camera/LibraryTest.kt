@@ -1,5 +1,6 @@
 package dev.koma.camera
 
+import android.hardware.camera2.CaptureResult
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -56,6 +57,50 @@ class LibraryTest {
         armed.persist(dir)
         assertTrue(SaveRecord.restoreCapture(dir))
         assertEquals(armed, SaveRecord.read(dir))
+    }
+
+    @Test fun flashRequiresActualCaptureEvidenceAndAllowsSharedHardware() {
+        assertEquals(true, flashFired(CaptureResult.FLASH_STATE_PARTIAL, null, true))
+        assertEquals(true, flashFired(CaptureResult.FLASH_STATE_UNAVAILABLE, CaptureResult.FLASH_STATE_FIRED, true))
+        assertEquals(false, flashFired(null, CaptureResult.FLASH_STATE_READY, true))
+        assertEquals(false, flashFired(null, null, false))
+        assertNull(flashFired(null, null, true))
+        assertNull(flashFired(null, null, null))
+    }
+
+    @Test fun liveSaveAndCrashRecoveryUseTheSameActualMetering() {
+        val dir = tmp.newFolder()
+        val recipe = Recipe(Look.SNAP, Ratio.FILM, keepRaw = true, ev = -.3f)
+        val light = ShotLight(1.67, .01, 388, false, -1f / 3)
+        SaveRecord.recordLight(dir, light)
+        assertFalse(File(dir, SaveRecord.REQUEST).exists())
+        SaveRecord(recipe, null, null).persist(dir, SaveRecord.REQUEST)
+        SaveRecord.recordLight(dir, light)
+        val measured = recipe.copy(light = light)
+        assertEquals(measured, SaveRecord.captureRecipe(dir, recipe))
+        val imported = recipe.copy(imported = true)
+        assertEquals(imported, SaveRecord.captureRecipe(dir, imported))
+        File(dir, "capture.dng").writeText("dng")
+        assertTrue(SaveRecord.restoreCapture(dir))
+        val restored = SaveRecord.read(dir)
+        assertEquals(measured, restored.recipe)
+        restored.copy(phase = SavePhase.DONE, usedRaw = true).persist(dir)
+        assertEquals(measured, SaveRecord.read(dir).recipe)
+    }
+
+    @Test fun malformedOptionalMeteringCannotBlockSavingOrInventAFlash() {
+        val dir = tmp.newFolder()
+        val recipe = Recipe(Look.SNAP, Ratio.FILM)
+        SaveRecord(recipe, null, null).persist(dir, SaveRecord.REQUEST)
+        val request = File(dir, SaveRecord.REQUEST)
+        request.appendText("light.aperture=NaN\nlight.seconds=-1\nlight.iso=400\nlight.fired=invalid\n")
+        val partial = ShotLight(null, null, 400, null, null)
+        assertEquals(partial, SaveRecord.captureRecipe(dir, recipe).light)
+        File(dir, "capture.jpg").writeText("jpeg")
+        assertTrue(SaveRecord.restoreCapture(dir))
+        assertEquals(partial, SaveRecord.read(dir).recipe.light)
+        request.writeText("broken")
+        assertEquals(recipe, SaveRecord.captureRecipe(dir, recipe))
     }
 
     @Test fun recoveryKeepsBothInputsForDevelopmentEvenWhenRetentionIsOff() {

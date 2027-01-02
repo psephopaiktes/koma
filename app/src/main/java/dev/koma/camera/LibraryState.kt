@@ -56,6 +56,13 @@ internal data class SaveRecord(
             setProperty("ev", recipe.ev.toString())
             setProperty("editEv", recipe.editEv.toString())
             setProperty("crop", recipe.crop.toString())
+            recipe.light?.let { light ->
+                light.aperture?.let { setProperty("light.aperture", it.toString()) }
+                light.seconds?.let { setProperty("light.seconds", it.toString()) }
+                light.iso?.let { setProperty("light.iso", it.toString()) }
+                light.fired?.let { setProperty("light.fired", it.toString()) }
+                light.compensation?.let { setProperty("light.compensation", it.toString()) }
+            }
             setProperty("phase", phase.name)
             setProperty("usedRaw", usedRaw.toString())
             uri?.let { setProperty("uri", it) }
@@ -75,6 +82,25 @@ internal data class SaveRecord(
         const val RECORD = "shot.properties"
         const val REQUEST = "capture.properties"
 
+        /** Update the same request used by crash recovery, before either input is committed. */
+        fun recordLight(dir: File, light: ShotLight) {
+            if (!File(dir, REQUEST).isFile || File(dir, RECORD).exists()) return
+            val request = read(dir, REQUEST)
+            if (!request.recipe.imported) {
+                request.copy(recipe = request.recipe.copy(light = light)).persist(dir, REQUEST)
+            }
+        }
+
+        fun captureRecipe(dir: File, recipe: Recipe): Recipe {
+            if (recipe.imported || !File(dir, REQUEST).isFile) return recipe
+            val light = try {
+                read(dir, REQUEST).recipe.light
+            } catch (_: Exception) {
+                null // Missing optional metering must not block a live save.
+            }
+            return if (light != null) recipe.copy(light = light) else recipe
+        }
+
         /** Only capture files that crossed an atomic rename are eligible. An import
          * has no capture request and must never be implicitly accepted here. */
         fun restoreCapture(dir: File): Boolean {
@@ -91,10 +117,17 @@ internal data class SaveRecord(
             val p = Properties()
             File(dir, name).inputStream().use { p.load(it) }
             fun get(key: String) = checkNotNull(p.getProperty(key))
+            fun positive(key: String) = p.getProperty(key)?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+            val light = if (p.stringPropertyNames().any { it.startsWith("light.") }) ShotLight(
+                positive("light.aperture"), positive("light.seconds"),
+                p.getProperty("light.iso")?.toIntOrNull()?.takeIf { it > 0 },
+                p.getProperty("light.fired")?.toBooleanStrictOrNull(),
+                p.getProperty("light.compensation")?.toFloatOrNull()?.takeIf { it.isFinite() }
+            ) else null
             val recipe = Recipe(
                 Look.valueOf(get("look")), Ratio.valueOf(get("ratio")), get("keepRaw").toBooleanStrict(),
                 get("crop").toFloat(), get("ev").toFloat(), get("imported").toBooleanStrict(),
-                get("editEv").toFloat()
+                get("editEv").toFloat(), light
             )
             return SaveRecord(
                 recipe, p.getProperty("jpeg"), p.getProperty("dng"), SavePhase.valueOf(get("phase")),
