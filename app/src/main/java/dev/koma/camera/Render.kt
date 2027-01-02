@@ -17,7 +17,9 @@ object Render {
         RandomAccessFile(file, "r").use { Dng(it) }
     }
 
-    private class Result(val image: Bitmap, val raw: Boolean, val diagnostic: String? = null)
+    private class Result(
+        val image: Bitmap, val raw: Boolean, val diagnostic: String? = null, val tags: DngExposure? = null
+    )
 
     fun preview(source: Source, recipe: Recipe): Bitmap = render(source, recipe, true).image
 
@@ -34,7 +36,7 @@ object Render {
             bitmap.recycle()
         }
         val original = checkNotNull(source.jpeg ?: source.dng)
-        copyExif(original, output, width, height, recipe)
+        copyExif(original, output, width, height, recipe, rendered.tags)
         // The archive, not the renderer, determines whether the original is retained.
         val warning = rendered.diagnostic?.let { "$JPEG_FALLBACK（$it）" }
         return Development(rendered.raw, warning)
@@ -52,7 +54,8 @@ object Render {
                     val proxy = preview && frame.area.width / 2 >= frame.width &&
                         frame.area.height / 2 >= frame.height
                     val resize = ResizeRows(frame, proxy, if (proxy) bayer::preview else bayer::read)
-                    return Result(draw(frame, dng.orientation, film, resize::row), true)
+                    val tags = if (preview) null else dng.exposureTags()
+                    return Result(draw(frame, dng.orientation, film, resize::row), true, tags = tags)
                 }
             } catch (e: Exception) {
                 // No file paths, capture metadata or exception messages in diagnostics.
@@ -154,7 +157,9 @@ object Render {
         Exif.TAG_GPS_IMG_DIRECTION, Exif.TAG_GPS_IMG_DIRECTION_REF, Exif.TAG_GPS_H_POSITIONING_ERROR
     )
 
-    private fun copyExif(file: File, output: File, width: Int, height: Int, recipe: Recipe) {
+    private fun copyExif(
+        file: File, output: File, width: Int, height: Int, recipe: Recipe, tags: DngExposure?
+    ) {
         val source = Exif(file)
         val target = Exif(output)
         fun copy(tag: String) {
@@ -163,7 +168,19 @@ object Render {
         captureTags.forEach(::copy)
         if (recipe.imported && source.latLong != null) locationTags.forEach(::copy)
         // Do not assign a fictitious equivalent focal length to a cropped result.
-        if (recipe.crop == 1f && recipe.look == Look.CAMERA) copy(Exif.TAG_FOCAL_LENGTH_IN_35MM_FILM)
+        val keepEquivalent = recipe.crop == 1f && recipe.look == Look.CAMERA
+        if (keepEquivalent) copy(Exif.TAG_FOCAL_LENGTH_IN_35MM_FILM)
+        if (tags != null) {
+            fun fill(name: String, value: Any?) {
+                if (value != null && target.getAttribute(name) == null) target.setAttribute(name, value.toString())
+            }
+            fill(Exif.TAG_DATETIME_ORIGINAL, tags.taken)
+            fill(Exif.TAG_PHOTOGRAPHIC_SENSITIVITY, tags.iso)
+            fill(Exif.TAG_EXPOSURE_TIME, tags.seconds)
+            fill(Exif.TAG_F_NUMBER, tags.aperture)
+            fill(Exif.TAG_FOCAL_LENGTH, tags.focalLength)
+            if (keepEquivalent) fill(Exif.TAG_FOCAL_LENGTH_IN_35MM_FILM, tags.equivalent)
+        }
         target.setAttribute(Exif.TAG_SOFTWARE, "KOMA")
         target.setAttribute(Exif.TAG_ORIENTATION, Exif.ORIENTATION_NORMAL.toString())
         target.setAttribute(Exif.TAG_IMAGE_WIDTH, width.toString())

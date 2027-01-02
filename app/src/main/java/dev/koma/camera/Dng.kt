@@ -14,6 +14,13 @@ internal fun checkImageSize(width: Int, height: Int) {
 
 internal data class Area(val x: Int, val y: Int, val width: Int, val height: Int)
 
+// Camera2 can place capture tags directly in the TIFF image directory (TIFF/EP).
+// AndroidX ExifInterface expects these fields in a separate ExifIFD.
+internal data class DngExposure(
+    val taken: String?, val iso: Int?, val seconds: Double?, val aperture: Double?,
+    val focalLength: String?, val equivalent: Int?
+)
+
 // Classic TIFF Bayer, uncompressed strips or lossless JPEG tiles/strips.
 // Never treat IFD0's embedded JPEG as the original image.
 internal class Dng(private val input: RandomAccessFile) {
@@ -115,6 +122,26 @@ internal class Dng(private val input: RandomAccessFile) {
     private fun tag(id: Int) = raw.entries[id] ?: root.entries[id]
     private fun values(id: Int, count: Int) = tag(id)?.values(count)?.also { require(it.size == count) }
     private fun ints(id: Int, count: Int) = tag(id)?.ints(count)?.also { require(it.size == count) }
+
+    fun exposureTags(): DngExposure {
+        // Invalid optional metadata must not affect decoding of a valid mosaic.
+        fun positive(id: Int) = runCatching { values(id, 1)?.single()?.takeIf { it > 0 } }.getOrNull()
+        fun integer(id: Int) = runCatching { ints(id, 1)?.single()?.takeIf { it in 1..65535 } }.getOrNull()
+        val taken = runCatching {
+            tag(36867)?.takeIf { it.type == 2 && it.count in 19..20 }?.buffer(20)?.let { b ->
+                String(ByteArray(19).also { b.get(it) }, Charsets.US_ASCII)
+                    .takeIf { it.matches(Regex("""[0-9]{4}:[0-9]{2}:[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}""")) }
+            }
+        }.getOrNull()
+        val focal = runCatching {
+            tag(37386)?.takeIf { it.type == 5 }?.buffer(1)?.let { b ->
+                val numerator = b.unsigned()
+                val denominator = b.unsigned()
+                if (numerator > 0 && denominator > 0) "$numerator/$denominator" else null
+            }
+        }.getOrNull()
+        return DngExposure(taken, integer(34855), positive(33434), positive(33437), focal, integer(41989))
+    }
 
     private val bits = raw.number(258)
     private val compression = raw.number(259, 1)

@@ -19,6 +19,16 @@ internal object TiledFixture {
             tags[id] = ByteBuffer.allocate(12).order(b.order())
                 .putShort(id.toShort()).putShort(type.toShort()).putInt(count).putInt(value).array()
         }
+        // The phone puts exposure data directly in IFD0 (TIFF/EP).
+        val exif = ByteBuffer.wrap(tags.remove(34665)!!).order(b.order()).getInt(8)
+        repeat(b.getShort(exif).toInt()) { index ->
+            val at = exif + 2 + index * 12
+            tags[b.getShort(at).toInt() and 65535] = original.copyOfRange(at, at + 12)
+        }
+        b.putInt(1200, 18)
+        b.putInt(1204, 10)
+        tag(33437, 5, 1200)
+        tag(41989, 3, 24)
         val offsets = start - 48
         val lengths = start - 24
         tag(259, 3, 7)
@@ -30,6 +40,7 @@ internal object TiledFixture {
         b.putShort(tags.size.toShort())
         for (entry in tags.values) b.put(entry)
         b.putInt(0)
+        check(b.position() <= 512)
         b.position(start)
         repeat(6) { i ->
             val jpeg = tile(if (i % 2 == 0) 240 else 3000)

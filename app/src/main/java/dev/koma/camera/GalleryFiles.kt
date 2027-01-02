@@ -70,7 +70,10 @@ internal fun readDraft(c: Context, uri: Uri?, shot: Shot?, look: Look): Draft {
 }
 
 internal fun shotInformation(c: Context, shot: Shot): String {
-    val input = shot.raw?.inputStream() ?: shot.uri?.let { c.contentResolver.openInputStream(it) }
+    // The published JPEG combines the camera JPEG and TIFF/EP metadata. Some
+    // DNGs have no separate ExifIFD so reading only the archived RAW loses ISO, etc.
+    val input = shot.uri?.let { runCatching { c.contentResolver.openInputStream(it) }.getOrNull() }
+        ?: shot.raw?.inputStream()
     val exif = input?.use { ExifInterface(it) } ?: return ""
     fun attr(tag: String) = exif.getAttribute(tag)?.take(64)
     return listOfNotNull(
@@ -78,7 +81,12 @@ internal fun shotInformation(c: Context, shot: Shot): String {
         attr(ExifInterface.TAG_MODEL),
         attr(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { "ISO $it" },
         attr(ExifInterface.TAG_F_NUMBER)?.let { "F$it" },
-        attr(ExifInterface.TAG_EXPOSURE_TIME)?.let { "${it}s" },
+        exif.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 && it.isFinite() }?.let {
+            val reciprocal = kotlin.math.round(1.0 / it)
+            if (reciprocal in 2.0..1000000.0 && kotlin.math.abs(it * reciprocal - 1) < .005)
+                "1/${reciprocal.toInt()} s"
+            else "${it.toBigDecimal().round(java.math.MathContext(4)).stripTrailingZeros().toPlainString()} s"
+        },
         attr(ExifInterface.TAG_FOCAL_LENGTH)?.let {
             exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)
                 .takeIf { it > 0 }?.let { mm -> "$mm mm" }

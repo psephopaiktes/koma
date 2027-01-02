@@ -116,7 +116,15 @@ abstract class RawContract {
                     val result = Render.develop(Source(null, dng), file, recipe)
                     assertTrue(result.usedRaw)
                     assertNull(result.warning)
-                    assertEquals("DNG fixture", Exif(file).getAttribute(Exif.TAG_MODEL))
+                    val details = Exif(file)
+                    assertEquals("DNG fixture", details.getAttribute(Exif.TAG_MODEL))
+                    assertEquals("2026:07:03 19:15:07", details.getAttribute(Exif.TAG_DATETIME_ORIGINAL))
+                    assertEquals(200, details.getAttributeInt(Exif.TAG_PHOTOGRAPHIC_SENSITIVITY, 0))
+                    assertEquals(0.0025, details.getAttributeDouble(Exif.TAG_EXPOSURE_TIME, 0.0), 0.00001)
+                    assertEquals(1.8, details.getAttributeDouble(Exif.TAG_F_NUMBER, 0.0), 0.00001)
+                    assertEquals(7.22, details.getAttributeDouble(Exif.TAG_FOCAL_LENGTH, 0.0), 0.00001)
+                    assertEquals(if (look == Look.CAMERA) 24 else 0,
+                        details.getAttributeInt(Exif.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0))
                     checkNotNull(BitmapFactory.decodeFile(file.path))
                 }
                 assertTrue(results[0].sameAs(results[1]))
