@@ -189,7 +189,8 @@ private fun ShotButton(ui: FinderUi) {
     val color by animateColorAsState(MaterialTheme.colorScheme.primary)
     val label = when {
         ui.remaining > 0 -> "タイマーを中止"
-        ui.model.busy -> "保存中"
+        ui.model.busy -> "撮影中"
+        ui.model.developing >= CaptureQueue.LIMIT -> "現像待ち"
         else -> "撮影"
     }
     Box(Modifier.size(84.dp).clip(CircleShape).background(Color(0xcc0c0e0d))
@@ -197,8 +198,7 @@ private fun ShotButton(ui: FinderUi) {
         .clickable(source, null, ui.state.ready && !ui.model.busy, role = Role.Button, onClick = ui::shoot),
         contentAlignment = Alignment.Center) {
         Box(Modifier.size(inner).background(color, RoundedCornerShape(shape)), contentAlignment = Alignment.Center) {
-            if (ui.model.busy) CircularProgressIndicator(Modifier.size(26.dp), color = Panel, strokeWidth = 2.dp)
-            else if (ui.timer > 0) Text((if (ui.remaining > 0) ui.remaining else ui.timer).toString(),
+            if (!ui.model.busy && ui.timer > 0) Text((if (ui.remaining > 0) ui.remaining else ui.timer).toString(),
                 fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Panel)
         }
     }
@@ -213,7 +213,18 @@ private fun Thumbnail(ui: FinderUi, thumb: Bitmap?) {
         }.semantics { contentDescription = "最近の撮影と写真の取り込み" },
         contentAlignment = Alignment.Center) {
         if (thumb != null) Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Icon(Icons.Default.Add, null, tint = Color.White)
+        else if (ui.model.developing == 0) Icon(Icons.Default.Add, null, tint = Color.White)
+        if (ui.model.developing > 0) {
+            val count = ui.model.developing
+            Box(Modifier.align(if (thumb == null) Alignment.Center else Alignment.BottomEnd)
+                .padding(3.dp).size(24.dp).background(Panel, CircleShape)
+                .clearAndSetSemantics { contentDescription = "${count}枚を現像中" },
+                contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(22.dp), color = Mint, strokeWidth = 2.dp)
+                Text(count.toString(), color = Color.White, fontSize = 12.sp,
+                    lineHeight = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
 

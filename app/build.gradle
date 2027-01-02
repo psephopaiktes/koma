@@ -11,11 +11,11 @@ android {
         applicationId 'dev.koma.camera'
         minSdk 31
         targetSdk 36
-        versionCode 3
-        versionName '0.1.0-alpha03'
+        versionCode 4
+        versionName '0.1.0-alpha04'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
-    buildTypes { debug { applicationIdSuffix '.preview3' } }
+    buildTypes { debug { applicationIdSuffix '.preview4' } }
     buildFeatures { compose true }
     testOptions { unitTests.includeAndroidResources = true }
     sourceSets {

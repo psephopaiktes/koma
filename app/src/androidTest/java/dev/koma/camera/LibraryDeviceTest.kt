@@ -17,7 +17,7 @@ class LibraryDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val resolver = context.contentResolver
         val images = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val original = BayerFixture.bytes()
+        val original = TiledFixture.bytes()
         for (retain in listOf(false, true)) {
             val recipe = Recipe(Look.CAMERA, Ratio.SENSOR, keepRaw = retain)
             val dir = Library.prepare(context, recipe)

@@ -88,6 +88,48 @@ internal object BayerFixture {
 }
 
 abstract class RawContract {
+    @Test fun tiledLosslessBayerDevelopsWithoutUsingTheCaptureJpeg() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "tiled").toFile()
+        try {
+            val bytes = TiledFixture.bytes()
+            val dng = File(dir, "capture.dng").apply { writeBytes(bytes) }
+            val expected = File(dir, "uncompressed.dng").apply { writeBytes(BayerFixture.bytes()) }
+            val file = File(dir, "developed.jpg")
+            Render.checkDng(dng)
+            java.io.RandomAccessFile(dng, "r").use { a ->
+                java.io.RandomAccessFile(expected, "r").use { b ->
+                    val actual = Dng(a)
+                    val reference = Dng(b)
+                    for (y in (0 until 48) + listOf(31, 47, 1, 0, 32, 15)) {
+                        // Cross a column boundary and exercise non-sequential re-seeks.
+                        val left = y % 8
+                        val line = actual.line(y, left, ByteArray((64 - left) * 2))
+                        val ref = reference.line(y, left, ByteArray((64 - left) * 2))
+                        while (ref.hasRemaining()) assertEquals(ref.short, line.short)
+                    }
+                }
+            }
+            for (look in Look.entries) {
+                val results = listOf(false, true).map { retain ->
+                    val recipe = Recipe(look, Ratio.SENSOR, keepRaw = retain)
+                    val result = Render.develop(Source(null, dng), file, recipe)
+                    assertTrue(result.usedRaw)
+                    assertNull(result.warning)
+                    assertEquals("DNG fixture", Exif(file).getAttribute(Exif.TAG_MODEL))
+                    checkNotNull(BitmapFactory.decodeFile(file.path))
+                }
+                assertTrue(results[0].sameAs(results[1]))
+                results.forEach { it.recycle() }
+            }
+            assertArrayEquals(bytes, dng.readBytes())
+            dng.writeBytes(bytes.copyOf(bytes.size - 1))
+            assertThrows(IllegalArgumentException::class.java) { Render.checkDng(dng) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun retentionCannotChangeRawDevelopmentInEitherLook() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "retention").toFile()

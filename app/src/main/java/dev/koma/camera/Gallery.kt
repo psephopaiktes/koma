@@ -196,7 +196,7 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
         change++
         onPauseOrDispose {}
     }
-    LaunchedEffect(change) {
+    LaunchedEffect(change, CaptureQueue.revision) {
         val result = withContext(Dispatchers.IO) { Library.shots(c).toList() to Library.pending(c) }
         shots = result.first
         pending = result.second

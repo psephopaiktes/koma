@@ -78,12 +78,23 @@ object Library {
         if (!File(dir, SaveRecord.RECORD).exists()) dir.deleteRecursively()
     }
 
-    @Synchronized
-    internal fun preview(source: Source, recipe: Recipe): Bitmap = Render.preview(source, recipe)
+    // Never hold the short directory lock during a render, EXIF rewrite or
+    // MediaStore I/O. The opposite order (directory -> renderer) is forbidden.
+    private val renderer = Any()
+    internal fun <T> withRenderer(action: () -> T): T = synchronized(renderer, action)
 
-    @Synchronized
-    fun finish(context: Context, dir: File, source: Source, recipe: Recipe): String? {
-        capturing.remove(dir)
+    internal fun preview(source: Source, recipe: Recipe): Bitmap =
+        withRenderer { Render.preview(source, recipe) }
+
+    fun finish(context: Context, dir: File, source: Source, recipe: Recipe): String? = withRenderer {
+        try {
+            save(context, dir, source, recipe)
+        } finally {
+            synchronized(this) { capturing.remove(dir) }
+        }
+    }
+
+    private fun save(context: Context, dir: File, source: Source, recipe: Recipe): String? {
         require(dir.parentFile == work(context) && dir.isDirectory) { "作業フォルダが見つかりません" }
         if (!File(dir, SaveRecord.RECORD).exists()) {
             val inputs = listOfNotNull(source.jpeg, source.dng)
@@ -114,13 +125,14 @@ object Library {
     internal fun pending(context: Context) =
         work(context).listFiles()?.count { it !in capturing && canRecover(it) } ?: 0
 
-    @Synchronized
-    fun recover(context: Context): String? {
-        initialize(context)
+    fun recover(context: Context): String? = withRenderer {
+        val interrupted = synchronized(this) {
+            initialize(context)
+            work(context).listFiles().orEmpty().filter { it !in capturing && canRecover(it) }.sortedBy { it.name }
+        }
         var warning: String? = null
         var failures = 0
-        for (dir in work(context).listFiles().orEmpty()) {
-            if (dir in capturing) continue
+        for (dir in interrupted) {
             try {
                 if (!SaveRecord.restoreCapture(dir)) continue
                 resumeSave(context, dir)?.let { warning = it }
@@ -130,7 +142,7 @@ object Library {
                 failures++
             }
         }
-        return if (failures > 0) "未保存の写真が${failures}件あります。最近の撮影から再試行できます" else warning
+        if (failures > 0) "未保存の写真が${failures}件あります。最近の撮影から再試行できます" else warning
     }
 
     private data class Row(val uri: Uri, val state: RowState, val trashed: Boolean)

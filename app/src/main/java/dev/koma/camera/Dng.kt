@@ -14,7 +14,7 @@ internal fun checkImageSize(width: Int, height: Int) {
 
 internal data class Area(val x: Int, val y: Int, val width: Int, val height: Int)
 
-// Only classic TIFF, unsigned 16-bit single-plane Bayer, uncompressed strips.
+// Classic TIFF Bayer, uncompressed strips or lossless JPEG tiles/strips.
 // Never treat IFD0's embedded JPEG as the original image.
 internal class Dng(private val input: RandomAccessFile) {
     private val size = input.length().also { require(it in 8..MAX_INPUT) }
@@ -116,6 +116,9 @@ internal class Dng(private val input: RandomAccessFile) {
     private fun values(id: Int, count: Int) = tag(id)?.values(count)?.also { require(it.size == count) }
     private fun ints(id: Int, count: Int) = tag(id)?.ints(count)?.also { require(it.size == count) }
 
+    private val bits = raw.number(258)
+    private val compression = raw.number(259, 1)
+    private val tiled = 324 in raw.entries
     val width = raw.number(256)
     val height = raw.number(257)
     val orientation = root.number(274, raw.number(274, 1)).let { if (it == 0) 1 else it }
@@ -123,7 +126,9 @@ internal class Dng(private val input: RandomAccessFile) {
     init {
         checkImageSize(width, height)
         require(width >= 8 && height >= 8 && orientation in 1..8)
-        require(raw.number(258) == 16 && raw.number(259, 1) == 1 && raw.number(277, 1) == 1)
+        require(bits == 10 || bits == 12 || bits == 14 || bits == 16)
+        require(compression == 1 || compression == 7)
+        require(raw.number(277, 1) == 1)
         require(raw.number(339, 1) == 1 && raw.number(317, 1) == 1 && raw.number(266, 1) == 1)
         require(ints(33421, 2).contentEquals(intArrayOf(2, 2)) && raw.number(50711, 1) == 1)
         require(values(50718, 2)?.all { it == 1.0 } != false)
@@ -138,7 +143,7 @@ internal class Dng(private val input: RandomAccessFile) {
     val crop: Area
     val cfa: IntArray
     val black: FloatArray
-    val white = ints(50717, 1)?.single() ?: 65535
+    val white = ints(50717, 1)?.single() ?: ((1 shl bits) - 1)
     val linear = tag(50712)?.ints(65536)?.also { lut ->
         require(lut.all { it in 0..65535 })
     }
@@ -151,8 +156,7 @@ internal class Dng(private val input: RandomAccessFile) {
     }
     val maps = mutableListOf<GainMap>()
 
-    private val offsets: IntArray
-    private val rowsPerStrip: Int
+    private val raster: DngRaster
 
     init {
         val start = values(50719, 2) ?: doubleArrayOf(0.0, 0.0)
@@ -177,17 +181,14 @@ internal class Dng(private val input: RandomAccessFile) {
         black = FloatArray(4) { levels[(it / 2 % repeat[0] * repeat[1] + it % repeat[1]) % levels.size].toFloat() }
         color = DngColor(::values)
 
-        rowsPerStrip = (raw.entries[278]?.values(1)?.single() ?: height.toDouble())
-            .coerceAtMost(height.toDouble()).toInt().also { require(it > 0) }
-        val strips = (height - 1) / rowsPerStrip + 1
-        offsets = requireNotNull(raw.entries[273]).ints(strips)
-        val lengths = requireNotNull(raw.entries[279]).ints(strips)
-        require(offsets.size == strips && lengths.size == strips)
-        for (i in 0 until strips) {
-            val count = minOf(rowsPerStrip, height - i * rowsPerStrip)
-            require(lengths[i] >= count * width * 2 && offsets[i] >= 8)
-            require(offsets[i].toLong() + lengths[i] <= size)
-        }
+        val tileWidth = if (tiled) raw.number(322) else width
+        val tileHeight = if (tiled) raw.number(323) else
+            (raw.entries[278]?.values(1)?.single() ?: height.toDouble())
+                .coerceAtMost(height.toDouble()).toInt()
+        val offsets = requireNotNull(raw.entries[if (tiled) 324 else 273]).ints(65536)
+        val lengths = requireNotNull(raw.entries[if (tiled) 325 else 279]).ints(65536)
+        raster = DngRaster(input, order, width, height, bits, compression, tileWidth, tileHeight,
+            tiled, offsets, lengths)
         for (id in intArrayOf(51008, 51009, 51022)) {
             val data = tag(id)?.buffer(1_048_576)?.order(ByteOrder.BIG_ENDIAN) ?: continue
             val count = data.int.also { require(it in 0..128) }
@@ -221,12 +222,7 @@ internal class Dng(private val input: RandomAccessFile) {
         }
     }
 
-    fun line(y: Int, left: Int, buffer: ByteArray): ByteBuffer {
-        val start = offsets[y / rowsPerStrip] + ((y % rowsPerStrip) * width + left) * 2
-        input.seek(start.toLong())
-        input.readFully(buffer)
-        return ByteBuffer.wrap(buffer).order(order)
-    }
+    fun line(y: Int, left: Int, buffer: ByteArray): ByteBuffer = raster.line(y, left, buffer)
 }
 
 // GainMap opcode in OpcodeList2. Its payload is big-endian even in little-endian TIFFs.

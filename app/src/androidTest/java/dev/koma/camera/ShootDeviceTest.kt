@@ -16,7 +16,7 @@ import org.junit.Test
 
 /** Do not open a real camera in automated tests. Use an empty emulator only. */
 class ShootDeviceTest {
-    @Test fun volumeKeyPublishesOneEmulatedCameraImage() {
+    @Test fun volumeKeyCanShootAgainBeforeTheFirstRenderFinishes() {
         assumeTrue(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val test = InstrumentationRegistry.getInstrumentation()
         val context = test.targetContext
@@ -41,27 +41,47 @@ class ShootDeviceTest {
                 .minByOrNull { abs(it.lens.mm - 23) }
             val offersRaw = mainLens?.raw != null
             Log.i("KOMA", "Emulated camera RAW size=${mainLens?.raw}")
-            for (retain in if (offersRaw) listOf(false, true) else listOf(false)) {
-                waitUntil("no live preview") { a, model -> a.shutter != null && !model.busy }
-                var revision = -1
-                scenario.onActivity { a ->
-                    val model = ViewModelProvider(a)[ShootModel::class.java]
-                    if (retain) model.keepRaw = true else assertFalse(model.keepRaw)
-                    revision = model.revision
-                    val key = KeyEvent.KEYCODE_VOLUME_UP
-                    assertTrue(a.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
-                    assertTrue(a.onKeyUp(key, KeyEvent(KeyEvent.ACTION_UP, key)))
-                    assertTrue(model.busy)
-                }
-                waitUntil("emulated capture timed out") { _, model ->
-                    if (!model.busy) {
-                        assertTrue(model.notice.orEmpty(), model.revision > revision)
-                        assertEquals(retain, model.keepRaw)
+            val desired = listOf(false, offersRaw)
+            try {
+                // Hold processing until two real camera transactions have completed.
+                // A shared monitor in prepare(), or a shutter gated on publication,
+                // would prevent the second transaction from ever reaching the queue.
+                Library.withRenderer {
+                    for ((index, retain) in desired.withIndex()) {
+                        waitUntil("no live preview") { a, model -> a.shutter != null && !model.busy }
+                        scenario.onActivity { a ->
+                            val model = ViewModelProvider(a)[ShootModel::class.java]
+                            if (retain) model.keepRaw = true else assertFalse(model.keepRaw)
+                            val key = KeyEvent.KEYCODE_VOLUME_UP
+                            assertTrue(a.onKeyDown(key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+                            assertTrue(a.onKeyUp(key, KeyEvent(KeyEvent.ACTION_UP, key)))
+                            assertTrue(model.busy)
+                        }
+                        waitUntil("camera did not unblock before rendering") { _, model ->
+                            if (!model.busy) {
+                                assertEquals(model.notice.orEmpty(), index + 1, model.developing)
+                                assertEquals(retain, model.keepRaw)
+                            }
+                            !model.busy
+                        }
+                        assertEquals(0, Library.pending(context))
+                        assertTrue(Library.shots(context).none())
                     }
-                    !model.busy
+                    Log.i("KOMA", "Two captures queued before first development")
+                    scenario.onActivity { a ->
+                        val model = ViewModelProvider(a)[ShootModel::class.java]
+                        model.keepRaw = false
+                        model.gallery = true
+                    }
                 }
-                val shot = Library.shots(context).single()
-                try {
+                waitUntil("background development timed out") { _, model ->
+                    model.gallery && !model.busy && model.developing == 0
+                }
+                val shots = Library.shots(context).sortedBy { it.time }.toList()
+                assertEquals(2, shots.size)
+                assertNotEquals(shots[0].uri, shots[1].uri)
+                for ((index, shot) in shots.withIndex()) {
+                    val retain = desired[index]
                     Log.i("KOMA", "Emulated capture retain=$retain usedRaw=${shot.record.usedRaw} warning=${shot.record.warning}")
                     assertTrue(Library.visible(context, shot))
                     assertEquals(offersRaw, shot.record.usedRaw)
@@ -73,8 +93,10 @@ class ShootDeviceTest {
                         assertNull(shot.record.dng)
                         assertEquals(listOf(SaveRecord.RECORD), shot.dir.list()?.toList())
                     }
-                    assertEquals(0, Library.pending(context))
-                } finally {
+                }
+                assertEquals(0, Library.pending(context))
+            } finally {
+                for (shot in Library.shots(context)) {
                     if (shot.record.phase == SavePhase.DONE) {
                         context.contentResolver.delete(checkNotNull(shot.uri), null, null)
                         shot.dir.deleteRecursively()

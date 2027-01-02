@@ -93,6 +93,12 @@ internal fun GalleryGrid(
                     leadingIcon = if (rawOnly) { { Icon(Icons.Default.Check, null) } } else null)
             } else TextButton(onClick = { onSelect(emptySet()) }) { Text("解除") }
         }
+        val developing = CaptureQueue.developing
+        if (developing > 0) Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(16.dp), color = Mint, strokeWidth = 2.dp)
+            Text("${developing}枚を現像中", color = Mint, fontSize = 14.sp)
+        }
         if (pending > 0) TextButton(onClick = onRetry, modifier = Modifier.padding(horizontal = 12.dp)) {
             Text("保存を再試行  ·  未完了 ${pending}件", color = Peach)
         }
@@ -104,6 +110,7 @@ internal fun GalleryGrid(
         if (results.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (photos.loading) CircularProgressIndicator()
+                else if (developing > 0 && !rawOnly) Text("現像が終わるとここに表示されます", color = GalleryGrey)
                 else Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(if (rawOnly) "保管中のRAWはありません" else "まだ写真がありません", fontSize = 19.sp)

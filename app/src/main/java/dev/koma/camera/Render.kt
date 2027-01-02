@@ -59,7 +59,9 @@ object Render {
                 val site = e.stackTrace.firstOrNull { it.className.startsWith("dev.koma.camera.") }
                 val stage = when (site?.fileName) {
                     "DngColor.kt" -> "色変換"
-                    "Dng.kt" -> "DNG読込"
+                    "Dng.kt", "DngRaster.kt" -> "DNG読込"
+                    "DngPacked.kt" -> "RAW展開"
+                    "DngLossless.kt" -> "可逆圧縮の復号"
                     "DngBayer.kt" -> "デモザイク"
                     "Film.kt" -> "階調処理"
                     else -> "現像"

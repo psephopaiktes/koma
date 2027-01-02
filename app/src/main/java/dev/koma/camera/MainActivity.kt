@@ -22,10 +22,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ShootModel>()
@@ -127,11 +123,11 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
     var look by mutableStateOf(if (prefs.getBoolean("snap", false)) Look.SNAP else Look.CAMERA)
     var gallery by mutableStateOf(false)
     var incoming by mutableStateOf<List<Uri>>(emptyList())
-    var busy by mutableStateOf(false)
-        private set
+    val busy get() = CaptureQueue.acquiring
+    val developing get() = CaptureQueue.developing
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
-    var revision by mutableIntStateOf(0)
+    val revision get() = CaptureQueue.revision
     // Only the retention preference is scoped to this session. Never save this flag to preferences or saved state.
     var keepRaw by mutableStateOf(false)
     var asked = false
@@ -147,56 +143,19 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
 
     init { recover() }
 
+    private fun report(warning: String?, failure: String?) {
+        if (failure != null) error = failure
+        captureNotice(warning)?.let { notice = it }
+    }
+
     fun recover() {
-        if (busy) return
-        busy = true
         error = null
-        viewModelScope.launch {
-            try {
-                notice = withContext(Dispatchers.IO) { Library.recover(app) }
-            } catch (e: Exception) {
-                error = e.message ?: "保存を再試行してください"
-            } finally {
-                busy = false
-                revision++
-            }
-        }
+        CaptureQueue.recover(app, ::report)
     }
 
     fun take(camera: KomaCamera, recipe: Recipe) {
         if (busy) return
-        busy = true
         notice = null
-        viewModelScope.launch {
-            val dir = try {
-                withContext(Dispatchers.IO) { Library.prepare(app, recipe) }
-            } catch (e: Exception) {
-                notice = e.message ?: "空き容量を確認してください"
-                busy = false
-                return@launch
-            }
-            val completed: (Result<Source>) -> Unit = { result ->
-                viewModelScope.launch {
-                    val source = result.getOrNull()
-                    if (source == null) {
-                        notice = result.exceptionOrNull()?.message ?: "撮影できませんでした"
-                        withContext(Dispatchers.IO) { Library.cancel(dir) }
-                    } else {
-                        try {
-                            val warning = withContext(Dispatchers.IO) {
-                                Library.finish(app, dir, source, recipe)
-                            }
-                            notice = captureNotice(warning)
-                        } catch (e: Exception) {
-                            error = e.message ?: "写真を保存できませんでした"
-                        }
-                        revision++
-                    }
-                    busy = false
-                }
-            }
-            try { camera.capture(dir, recipe.ev, completed) }
-            catch (e: Exception) { completed(Result.failure(e)) }
-        }
+        CaptureQueue.take(app, camera, recipe, ::report)
     }
 }
