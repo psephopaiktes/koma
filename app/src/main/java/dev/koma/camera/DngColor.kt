@@ -16,7 +16,7 @@ private class Matrix(val m: DoubleArray) {
     fun blend(other: Matrix?, k: Double) = if (other == null) this
         else Matrix(DoubleArray(9) { m[it] + k * (other.m[it] - m[it]) })
 
-    fun inverse(): Matrix {
+    fun inverseOrNull(): Matrix? {
         val adj = DoubleArray(9) {
             val a = (it % 3 + 1) % 3 * 3
             val b = (it % 3 + 2) % 3 * 3
@@ -25,9 +25,11 @@ private class Matrix(val m: DoubleArray) {
             m[a + c] * m[b + d] - m[a + d] * m[b + c]
         }
         val det = m[0] * adj[0] + m[1] * adj[3] + m[2] * adj[6]
-        require(abs(det) > 1e-9)
+        if (!det.isFinite() || abs(det) <= 1e-9) return null
         return Matrix(DoubleArray(9) { adj[it] / det })
     }
+
+    fun inverse() = requireNotNull(inverseOrNull()) { "色変換行列を反転できません" }
 }
 
 private fun diagonal(v: DoubleArray) = Matrix(DoubleArray(9) { if (it % 4 == 0) v[it / 4] else 0.0 })
@@ -69,13 +71,21 @@ internal class DngColor(read: (Int, Int) -> DoubleArray?) {
 
         val analog = diagonal(read(50727, 3) ?: doubleArrayOf(1.0, 1.0, 1.0))
         val identity = diagonal(doubleArrayOf(1.0, 1.0, 1.0))
-        fun profile(tag: Int) = read(tag, 9)?.let { Matrix(it) }
-        val cm1 = requireNotNull(profile(50721))
-        val cm2 = profile(50722)
-        val cal1 = profile(50723) ?: identity
-        val cal2 = profile(50724) ?: identity
-        val fm1 = profile(50964)
-        val fm2 = profile(50965)
+        // DngCreator copies the HAL's rational matrices verbatim. A zero matrix
+        // or 0/0 in an optional transform must not invalidate a usable profile.
+        fun profile(tag: Int): Matrix? = try {
+            read(tag, 9)?.let { Matrix(it) }?.takeIf { it.inverseOrNull() != null }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        val first = profile(50721)
+        val second = profile(50722)
+        val cm1 = requireNotNull(first ?: second) { "有効な色変換行列がありません" }
+        val cm2 = if (first != null) second else null
+        val cal1 = profile(if (first != null) 50723 else 50724) ?: identity
+        val cal2 = if (cm2 != null) profile(50724) ?: identity else null
+        val fm1 = profile(if (first != null) 50964 else 50965)
+        val fm2 = if (cm2 != null) profile(50965) else null
         val t1 = temperature(read(50778, 1)?.first())
         val t2 = temperature(read(50779, 1)?.first())
         fun calibration(k: Double) = analog * cal1.blend(cal2, k)
@@ -92,22 +102,30 @@ internal class DngColor(read: (Int, Int) -> DoubleArray?) {
                 weight = ((1 / cct - 1 / t1) / (1 / t2 - 1 / t1)).coerceIn(0.0, 1.0)
             }
         }
-        val adapted = if (fm1 != null && (cm2 == null || fm2 != null)) {
+        fun normalized(adapted: Matrix): FloatArray? {
+            val rgb = (toSrgb * adapted * diagonal(white)).m
+            val result = FloatArray(9)
+            for (i in rgb.indices) {
+                val start = i / 3 * 3
+                val total = rgb[start] + rgb[start + 1] + rgb[start + 2]
+                if (total !in 0.5..1.5 || !rgb[i].isFinite() || abs(rgb[i]) >= 12) return null
+                result[i] = (rgb[i] / total).toFloat()
+            }
+            return result
+        }
+        val forward = if (fm1 != null && (cm2 == null || fm2 != null)) {
             val inv = calibration(weight).inverse()
             val ref = inv * white
-            fm1.blend(fm2, weight) * diagonal(DoubleArray(3) { 1 / ref[it] }) * inv
-        } else {
+            normalized(fm1.blend(fm2, weight) * diagonal(DoubleArray(3) { 1 / ref[it] }) * inv)
+        } else null
+        // An invertible ForwardMatrix can still fail to map white to D50.
+        // Derive the transform from ColorMatrix exactly as for a missing FM.
+        matrix = forward ?: run {
             val xyz = toXyz(weight)
             val from = bradford * (xyz * white)
             val to = bradford * d50
-            bradford.inverse() * diagonal(DoubleArray(3) { to[it] / from[it] }) * bradford * xyz
-        }
-        val rgb = (toSrgb * adapted * diagonal(white)).m
-        matrix = FloatArray(9) {
-            val start = it / 3 * 3
-            val total = rgb[start] + rgb[start + 1] + rgb[start + 2]
-            require(total in 0.5..1.5 && abs(rgb[it]) < 12)
-            (rgb[it] / total).toFloat()
+            val adapted = bradford.inverse() * diagonal(DoubleArray(3) { to[it] / from[it] }) * bradford * xyz
+            requireNotNull(normalized(adapted)) { "色変換行列が不正です" }
         }
     }
 }

@@ -4,8 +4,12 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -35,7 +39,6 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private val Ink = Color(0xff122520)
-private val Radius = RoundedCornerShape(16.dp)
 private fun Look.label() = if (this == Look.SNAP) "スナップ" else "一眼"
 private fun date(shot: Shot) = SimpleDateFormat("M月d日  HH:mm", Locale.JAPAN).format(Date(shot.time))
 
@@ -52,7 +55,7 @@ private fun TopRow(title: String, onBack: () -> Unit, action: @Composable () -> 
 @Composable
 private fun Choice(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(modifier.heightIn(min = 48.dp).semantics { selected = active }
-        .clip(if (active) Radius else RoundedCornerShape(30.dp))
+        .clip(CircleShape)
         .background(if (active) MaterialTheme.colorScheme.primary else GalleryPanel)
         .clickable(onClick = onClick).padding(horizontal = 5.dp), contentAlignment = Alignment.Center) {
         Text(label, color = if (active) Ink else Color.White, fontSize = 14.sp,
@@ -70,21 +73,22 @@ private fun Footer(content: @Composable RowScope.() -> Unit) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GalleryGrid(
-    shots: List<Shot>?, change: Int, pending: Int, selected: Set<String>,
+    photos: GalleryPhotos, grid: LazyGridState, change: Int, pending: Int, selected: Set<String>,
+    onRawOnly: () -> Unit,
     onSelect: (Set<String>) -> Unit, onOpen: (Shot) -> Unit, onBack: () -> Unit,
     onShare: (List<Shot>) -> Unit, onExport: (List<Shot>) -> Unit,
     onPick: () -> Unit, onFiles: () -> Unit, onRetry: () -> Unit
 ) {
     val context = LocalContext.current
-    var rawOnly by remember { mutableStateOf(false) }
-    val raw = remember(shots) { shots.orEmpty().filter { it.raw != null } }
+    val rawOnly = photos.rawOnly
+    val raw = photos.raw
     val size = remember(raw) { rawSize(context, raw) }
-    val results = if (rawOnly) raw else shots.orEmpty()
-    val picked = shots.orEmpty().filter { it.id in selected }
+    val results = photos.items
+    val picked = results.filter { it.id in selected }
     Column(Modifier.fillMaxSize()) {
         TopRow(if (picked.isEmpty()) "最近の撮影" else "${picked.size}枚を選択中", onBack) {
             if (picked.isEmpty()) {
-                FilterChip(selected = rawOnly, onClick = { rawOnly = !rawOnly },
+                FilterChip(selected = rawOnly, onClick = onRawOnly, shape = CircleShape,
                     label = { Text("RAWあり  ${raw.size}") },
                     leadingIcon = if (rawOnly) { { Icon(Icons.Default.Check, null) } } else null)
             } else TextButton(onClick = { onSelect(emptySet()) }) { Text("解除") }
@@ -99,18 +103,18 @@ internal fun GalleryGrid(
         }
         if (results.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (shots == null) CircularProgressIndicator()
+                if (photos.loading) CircularProgressIndicator()
                 else Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(if (rawOnly) "保管中のRAWはありません" else "まだ写真がありません", fontSize = 19.sp)
                     Spacer(Modifier.height(10.dp))
-                    Text(if (rawOnly) "撮影前に「RAWも残す」をオンにすると、次の1枚の原本がここに残ります。"
+                    Text(if (rawOnly) "「RAW」をオンにして撮影すると、原本がここに残ります。"
                         else "撮影した写真と、取り込んで保存した写真がここに並びます。",
                         color = GalleryGrey, textAlign = TextAlign.Center, fontSize = 14.sp)
                 }
             }
         } else {
-            LazyVerticalGrid(GridCells.Adaptive(108.dp), modifier = Modifier.weight(1f),
+            LazyVerticalGrid(GridCells.Adaptive(108.dp), state = grid, modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(results, key = { it.id }) { shot ->
@@ -182,7 +186,27 @@ private fun PhotoAndControls(
 
 @Composable
 internal fun GalleryDetail(
-    shot: Shot, change: Int, onBack: () -> Unit, onEdit: () -> Unit,
+    shots: List<Shot>, initialPage: Int, change: Int, onPage: (Shot) -> Unit, onBack: () -> Unit,
+    onEdit: (Shot) -> Unit, onShare: (Shot) -> Unit, onExport: (Shot) -> Unit, onDelete: (Shot) -> Unit
+) {
+    val pager = rememberPagerState(initialPage = initialPage) { shots.size }
+    LaunchedEffect(pager.settledPage) { onPage(shots[pager.settledPage]) }
+    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { shots[it].id }) { index ->
+        // Keep the image, EXIF and every action scoped to this page, including during a drag.
+        val shot = shots[index]
+        key(change) {
+            PhotoDetail(
+                shot, index, shots.size, enabled = index == pager.settledPage && !pager.isScrollInProgress,
+                onBack = onBack, onEdit = { onEdit(shot) }, onShare = { onShare(shot) },
+                onExport = { onExport(shot) }, onDelete = { onDelete(shot) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoDetail(
+    shot: Shot, index: Int, count: Int, enabled: Boolean, onBack: () -> Unit, onEdit: () -> Unit,
     onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit
 ) {
     val c = LocalContext.current
@@ -190,17 +214,19 @@ internal fun GalleryDetail(
     var available by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var image by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(shot, change) {
-        loading = true
+    LaunchedEffect(shot) {
         available = withContext(Dispatchers.IO) { Library.visible(c, shot) }
         image = if (available) withContext(Dispatchers.IO) { thumb(c, shot, 1500) } else null
-        info = withContext(Dispatchers.IO) { runCatching { shotInformation(c, shot) }.getOrDefault("") }
         loading = false
+        info = withContext(Dispatchers.IO) { runCatching { shotInformation(c, shot) }.getOrDefault("") }
     }
     val recipe = shot.record.recipe
     Column(Modifier.fillMaxSize()) {
         TopRow(date(shot), onBack) {
-            if (available) IconButton(onClick = onShare) { Icon(Icons.Default.Share, "位置情報を除いてJPEGを共有") }
+            if (count > 1) Text("${index + 1} / $count", Modifier.padding(end = 8.dp), color = GalleryGrey, fontSize = 13.sp)
+            if (available) IconButton(onClick = onShare, enabled = enabled) {
+                Icon(Icons.Default.Share, "位置情報を除いてJPEGを共有")
+            }
         }
         PhotoAndControls(photo = {
             val bitmap = image
@@ -215,14 +241,15 @@ internal fun GalleryDetail(
             if (info.isNotBlank()) Text(info, color = GalleryGrey, fontSize = 13.sp, lineHeight = 19.sp)
             shot.record.warning?.let { Text(it, color = Peach, fontSize = 13.sp) }
             if (available || shot.raw != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                OutlinedButton(onClick = onEdit, enabled = enabled, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                     Text(if (shot.raw != null) "再現像" else "仕上げを変更")
                 }
-                if (shot.raw != null) Button(onClick = onExport, modifier = Modifier.weight(1.6f).heightIn(min = 48.dp)) {
+                if (shot.raw != null) Button(onClick = onExport, enabled = enabled,
+                    modifier = Modifier.weight(1.6f).heightIn(min = 48.dp)) {
                     Text("RAWを書き出す")
                 }
             }
-            if (shot.raw != null) TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.End)) {
+            if (shot.raw != null) TextButton(onClick = onDelete, enabled = enabled, modifier = Modifier.align(Alignment.End)) {
                 Text("RAWだけ削除", color = Peach)
             }
         }

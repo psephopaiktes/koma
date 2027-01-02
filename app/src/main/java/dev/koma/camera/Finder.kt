@@ -57,7 +57,29 @@ internal class FinderUi(val model: ShootModel) {
     val frozen get() = model.busy || remaining > 0
     val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
         else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
-    val rawAllowed get() = state.ready && state.raw && flash == Flash.OFF
+    val rawActive get() = model.raw && state.ready && state.raw && flash == Flash.OFF
+
+    fun changeRaw(enabled: Boolean) {
+        if (frozen || !state.ready || model.raw == enabled || (enabled && !state.raw)) return
+        if (enabled && flash != Flash.OFF) {
+            flash = Flash.OFF
+            model.notice = "RAW撮影のためフラッシュをオフにしました"
+        }
+        model.raw = enabled
+        target = null
+        engine?.let {
+            state = state.copy(ready = false, locked = false)
+            it.start(state.lens?.id, enabled)
+        }
+    }
+
+    fun updateCamera(next: CameraState) {
+        if (model.raw && next.ready && !next.raw && (!state.ready || state.raw || next.lens != state.lens)) {
+            model.notice = "このレンズではRAWを取得できません。JPEGのみ保存します"
+        }
+        state = next
+        if (next.ready && !next.flash) flash = Flash.OFF
+    }
 
     fun toggle() {
         expanded = !expanded
@@ -72,7 +94,7 @@ internal class FinderUi(val model: ShootModel) {
     }
 
     fun switch(look: Look, lens: String? = null) {
-        if (frozen || model.raw) return
+        if (frozen) return
         if (look == model.look && (lens == null || lens == state.lens?.id)) return
         val primary = state.lenses.minByOrNull { abs(it.mm - 23) }?.id
         val next = if (look == Look.SNAP) primary
@@ -84,11 +106,11 @@ internal class FinderUi(val model: ShootModel) {
         exposure = 0f
         flash = Flash.OFF
         target = null
-        engine?.unlock()
         prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
         if (next != state.lens?.id) {
-            state = state.copy(ready = false, locked = false)
-            engine?.start(next)
+            // Select immediately so a quick tap back can supersede an in-flight switch.
+            state = state.copy(lens = state.lenses.firstOrNull { it.id == next }, ready = false, locked = false)
+            engine?.start(next, model.raw)
         }
     }
 
@@ -122,14 +144,10 @@ internal class FinderUi(val model: ShootModel) {
 
     fun expose() {
         val camera = engine ?: return
-        if (model.raw && !rawAllowed) {
-            model.notice = "現在のレンズではRAWを残せません"
-            return
-        }
         if (state.ready) {
             timer = 0
             camera.configure(model.look, ratio, crop, exposure, flash)
-            model.take(camera, Recipe(model.look, ratio, model.raw, crop, exposure))
+            model.take(camera, Recipe(model.look, ratio, rawActive, crop, exposure))
         }
     }
 }
@@ -145,7 +163,6 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
     LaunchedEffect(active) {
         if (!active) {
             ui.remaining = 0
-            if (!model.busy) model.raw = false
             ui.target = null
             ui.flash = Flash.OFF
             ui.exposure = 0f
@@ -181,6 +198,14 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
     }
     val horizontal = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
+    val preparing = active && !ui.state.ready && ui.state.error == null && activity.permitted
+    val showProgress by produceState(false, preparing) {
+        value = false
+        if (preparing) {
+            delay(220)
+            value = true
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color(0xff0b1110))) {
         if (activity.permitted && active) {
             key(horizontal, retry) { Preview(ui, activity) }
@@ -203,7 +228,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
                 TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
             }
         } else {
-            if (!ui.state.ready && active) CircularProgressIndicator(Modifier.align(Alignment.Center))
+            if (preparing && showProgress) CircularProgressIndicator(Modifier.align(Alignment.Center))
             Deck(ui, horizontal, thumb)
         }
         val notice = model.notice
@@ -236,13 +261,10 @@ private fun Preview(ui: FinderUi, context: Context) {
     DisposableEffect(view) {
         var alive = true
         val camera = KomaCamera(context, view) { state ->
-            if (alive) {
-                ui.state = state
-                if (state.ready && !state.flash) ui.flash = Flash.OFF
-            }
+            if (alive) ui.updateCamera(state)
         }
         ui.engine = camera
-        camera.start(if (ui.snap) null else ui.preferred)
+        camera.start(if (ui.snap) null else ui.preferred, ui.model.raw)
         onDispose {
             alive = false
             ui.engine = null

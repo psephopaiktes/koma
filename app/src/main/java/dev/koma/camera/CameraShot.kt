@@ -14,6 +14,9 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
 
+internal fun Recipe.captureRaw(flash: Flash, available: Boolean) =
+    keepRaw && available && flash == Flash.OFF
+
 /**
  * Single shot, serialized on the camera thread. A buffer may arrive before its result,
  * or after a previous shot timed out. Only pair by sensor timestamp, never FIFO.
@@ -126,10 +129,7 @@ internal class CameraShot(
         val rawFile = if (raw != null && metadata() != null) write("capture.dng") { file ->
             DngCreator(lens.info, requireNotNull(metadata())).use { dng ->
                 dng.setOrientation(orientation())
-                FileOutputStream(file).use {
-                    dng.writeImage(it, raw)
-                    it.fd.sync()
-                }
+                FileOutputStream(file).use { dng.writeImage(it, raw) }
             }
         } else null
         pending.forEach { it.close() }
@@ -151,7 +151,6 @@ internal class CameraShot(
         val bytes = image.planes[0].buffer
         FileOutputStream(file).use { out ->
             while (bytes.hasRemaining()) check(out.channel.write(bytes) > 0)
-            out.fd.sync()
         }
         // Some HALs rotate JPEG pixels instead of setting the requested EXIF tag.
         // Only repair unambiguous quarter-turn errors, never rotate twice.
@@ -178,6 +177,7 @@ internal class CameraShot(
         return try {
             block(part)
             check(part.length() in 1..MAX_INPUT)
+            // Sync once, after any EXIF rewrite and before publishing the file.
             java.io.RandomAccessFile(part, "rw").use { it.fd.sync() }
             check(part.renameTo(file))
             file

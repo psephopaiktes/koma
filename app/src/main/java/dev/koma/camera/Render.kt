@@ -4,12 +4,15 @@ import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Rect
+import android.util.Log
 import androidx.exifinterface.media.ExifInterface as Exif
 import java.io.File
 import java.io.RandomAccessFile
 import kotlin.math.roundToInt
 
 object Render {
+    internal const val JPEG_FALLBACK = "RAWを現像できず、JPEGから仕上げました"
+
     fun checkDng(file: File) {
         RandomAccessFile(file, "r").use { Dng(it) }
     }
@@ -32,8 +35,9 @@ object Render {
         }
         val original = checkNotNull(source.jpeg ?: source.dng)
         copyExif(original, output, width, height, recipe)
+        // The archive, not the renderer, determines whether the original is retained.
         val warning = if (source.dng != null && !rendered.raw)
-            "DNGを現像できなかったため、同時撮影したJPEGから仕上げました" else null
+            JPEG_FALLBACK else null
         return Development(rendered.raw, warning)
     }
 
@@ -51,6 +55,9 @@ object Render {
                     return Result(draw(frame, dng.orientation, film, resize::row), true)
                 }
             } catch (e: Exception) {
+                // No file paths, capture metadata or exception messages in diagnostics.
+                val site = e.stackTrace.firstOrNull { it.className.startsWith("dev.koma.camera.") }
+                Log.w("KOMA", "RAW: ${e.javaClass.simpleName} at $site")
                 if (source.jpeg == null) throw IllegalArgumentException(
                     "このDNGは現像できません。対応するJPEGを選んでください", e
                 )

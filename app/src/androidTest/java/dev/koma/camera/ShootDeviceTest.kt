@@ -52,6 +52,10 @@ class ShootDeviceTest {
             try {
                 assertTrue(Library.visible(context, shot))
                 assertNull(shot.raw)
+                assertNull(shot.record.dng)
+                assertNull(shot.record.warning)
+                assertFalse(shot.record.usedRaw)
+                assertFalse(shot.record.recipe.keepRaw)
                 assertEquals(0, Library.pending(context))
             } finally {
                 if (shot.record.phase == SavePhase.DONE) {

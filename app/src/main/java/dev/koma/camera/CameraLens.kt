@@ -8,6 +8,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics as C
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest as R
+import android.hardware.camera2.CaptureResult as T
 import android.util.Size
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -21,6 +22,34 @@ internal data class Controls(
     val ev: Float = 0f,
     val flash: Flash = Flash.OFF
 )
+
+/** The selected angle and the camera supplying the buffers need not be the same. */
+internal data class CameraRoute(
+    val target: CameraLens,
+    val stream: CameraLens = target,
+    val zoom: Float? = null,
+    val withRaw: Boolean = false
+)
+
+// Allow small HAL rounding but keep the shutter disabled during a zoom transition.
+internal fun zoomApplied(requested: Float, applied: Float?) =
+    applied != null && abs(applied - requested) <= requested * .02f
+
+/** Match only members of a real logical multi-camera, including public child IDs. */
+internal class LogicalZoom(
+    private val deviceId: String,
+    private val members: Set<String>,
+    private val baseMm: Float,
+    private val minRatio: Float,
+    private val maxRatio: Float
+) {
+    fun ratioFor(device: String, physical: String?, mm: Float?): Float? {
+        if (physical != null && device != deviceId) return null
+        if ((physical ?: device) !in members || mm == null || mm <= 0f || baseMm <= 0f) return null
+        val ratio = mm / baseMm
+        return ratio.takeIf { it.isFinite() && it in minRatio..maxRatio }
+    }
+}
 
 /** A physical-only ID is usable as an output of its parent, never via openCamera. */
 internal class CameraLens(
@@ -37,8 +66,8 @@ internal class CameraLens(
     private val diagonal = physicalSize?.let { hypot(it.width, it.height) } ?: 0f
     // 35 mm equivalent inferred from the diagonal, not a claim about a particular handset.
     private val equivalent = focalLengths.filter { it > 0 && diagonal > 0 }
-        .map { (43.2666f * it / diagonal).roundToInt() }.minByOrNull { abs(23 - it) }
-    val lens = Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", equivalent ?: 23)
+        .map { 43.2666f * it / diagonal }.filter { it.isFinite() }.minByOrNull { abs(23 - it) }
+    val lens = Lens(if (physicalId == null) deviceId else "$deviceId/$physicalId", equivalent?.roundToInt() ?: 23)
 
     // Prefer a binned, full-angle frame for single-shot capture. Some phones
     // advertise a 200 MP stream that exceeds both the renderer and session budget.
@@ -80,6 +109,28 @@ internal class CameraLens(
 
     val orientation = info[C.SENSOR_ORIENTATION] ?: 90
     val keys = parent.availableCaptureRequestKeys.toSet()
+    // Broken optional zoom metadata must not hide an otherwise usable lens.
+    private val zoom = runCatching {
+        if (physicalId != null || equivalent == null || R.CONTROL_ZOOM_RATIO !in keys ||
+            C.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA !in
+            (parent[C.REQUEST_AVAILABLE_CAPABILITIES] ?: intArrayOf()) ||
+            T.CONTROL_ZOOM_RATIO !in parent.availableCaptureResultKeys) return@runCatching null
+        parent[C.CONTROL_ZOOM_RATIO_RANGE]?.let {
+            LogicalZoom(deviceId, parent.physicalCameraIds, equivalent, it.lower, it.upper)
+        }
+    }.getOrNull()
+
+    fun route(lenses: List<CameraLens>, rawEnabled: Boolean): CameraRoute {
+        // RAW_SENSOR is tied to a specific sensor. A logical zoom may be digital,
+        // optical, or a combination decided by the HAL for each exposure.
+        if (rawEnabled) return CameraRoute(this, withRaw = raw != null)
+        for (camera in lenses) {
+            val ratio = camera.zoom?.ratioFor(deviceId, physicalId, equivalent) ?: continue
+            return CameraRoute(this, camera, ratio)
+        }
+        return CameraRoute(this)
+    }
+
     val physicalKeys = if (physicalId != null) parent.availablePhysicalCameraRequestKeys.orEmpty()
         .toSet() else emptySet()
     val afRegions = (parent[C.CONTROL_MAX_REGIONS_AF] ?: 0) > 0 && R.CONTROL_AF_REGIONS in keys
@@ -122,7 +173,8 @@ internal class CameraLens(
             // Exclude depth/IR streams without JPEG, and avoid duplicate buttons for the
             // same angle of view. Prefer an independently openable device to a hidden child.
             return found.sortedWith(compareBy<CameraLens> { it.physicalId != null }
-                .thenBy { it.raw == null }).distinctBy { it.lens.mm }.sortedBy { it.lens.mm }
+                .thenBy { it.raw == null }.thenBy { it.zoom == null })
+                .distinctBy { it.lens.mm }.sortedBy { it.lens.mm }
         }
     }
 }

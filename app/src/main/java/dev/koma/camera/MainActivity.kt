@@ -132,8 +132,18 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
     var revision by mutableIntStateOf(0)
+    // Keep RAW for this session only. Never save this flag to preferences or saved state.
     var raw by mutableStateOf(false)
     var asked = false
+    private var shownFallback = false
+
+    // Each photo keeps its own development warning in the gallery. Never suppress a missing original.
+    internal fun captureNotice(warning: String?): String? {
+        if (warning != Render.JPEG_FALLBACK) return warning
+        if (shownFallback) return null
+        shownFallback = true
+        return warning
+    }
 
     init { recover() }
 
@@ -172,13 +182,12 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
                         notice = result.exceptionOrNull()?.message ?: "撮影できませんでした"
                         withContext(Dispatchers.IO) { Library.cancel(dir) }
                     } else {
-                        raw = false
                         try {
                             val warning = withContext(Dispatchers.IO) {
                                 Library.finish(app, dir, source, recipe)
                             }
                             notice = if (recipe.keepRaw && source.dng == null)
-                                "RAWを取得できなかったためJPEGのみ保存しました" else warning
+                                "RAWを取得できなかったためJPEGのみ保存しました" else captureNotice(warning)
                         } catch (e: Exception) {
                             error = e.message ?: "写真を保存できませんでした"
                         }

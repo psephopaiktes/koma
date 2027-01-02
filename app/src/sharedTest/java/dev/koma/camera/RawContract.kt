@@ -12,7 +12,7 @@ import org.junit.Test
 abstract class RawContract {
     // A DngCreator-style 16-bit Bayer strip. JPEG previews cannot
     // substitute for the mosaic: the only image in this fixture is the raw strip.
-    private fun fixture(): ByteArray {
+    private fun fixture(badOptionalProfile: Boolean = false): ByteArray {
         val pixelStart = 2048
         val bytes = ByteArray(pixelStart + 64 * 48 * 2)
         val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -66,9 +66,11 @@ abstract class RawContract {
         tag(50719, 4, 0, 0)
         tag(50720, 4, 64, 48)
         tag(50721, 10, 1,1, 0,1, 0,1, 0,1, 1,1, 0,1, 0,1, 0,1, 1,1)
+        if (badOptionalProfile) tag(50723, 10, *IntArray(18) { it % 2 }) // Singular calibration
         tag(50728, 5, 1,1, 1,1, 1,1)
         tag(50778, 3, 21)
         tag(50829, 4, 0, 0, 48, 64)
+        if (badOptionalProfile) tag(50964, 10, *IntArray(18)) // Undefined 0/0 rationals
         b.putShort(8, count.toShort())
         b.position(1026)
         count = 0
@@ -110,10 +112,22 @@ abstract class RawContract {
             assertEquals(0.0025, exif.getAttributeDouble(Exif.TAG_EXPOSURE_TIME, 0.0), 0.00001)
             assertEquals(7.22, exif.getAttributeDouble(Exif.TAG_FOCAL_LENGTH, 0.0), 0.00001)
 
+            val withJpeg = recipe.copy(imported = false, keepRaw = true)
+            val optional = fixture(badOptionalProfile = true)
+            file.writeBytes(optional)
+            val raw = Render.develop(Source(output, file), File(dir, "raw.jpg"), withJpeg)
+            assertTrue(raw.usedRaw)
+            assertNull(raw.warning)
+            assertArrayEquals(optional, file.readBytes())
+
             val broken = File(dir, "truncated.dng").apply { writeBytes(bytes.copyOf(2050)) }
-            val fallback = Render.develop(Source(output, broken), File(dir, "fallback.jpg"), recipe)
+            val fallback = Render.develop(Source(output, broken), File(dir, "fallback.jpg"), withJpeg)
             assertFalse(fallback.usedRaw)
-            assertNotNull(fallback.warning)
+            assertTrue(fallback.warning?.contains("JPEG") == true)
+            assertArrayEquals(bytes.copyOf(2050), broken.readBytes())
+            assertThrows(IllegalArgumentException::class.java) {
+                Render.develop(Source(null, broken), File(dir, "unsupported.jpg"), recipe)
+            }
         } finally {
             dir.deleteRecursively()
         }

@@ -52,7 +52,8 @@ class KomaCamera(
             captureDegrees = (360 - ((orientation + 45) / 90) * 90) % 360
         }
     }
-    private var selected: String? = null
+    private data class Selection(val id: String?, val rawEnabled: Boolean)
+    private var selected = Selection(null, false)
     private var lastRotation = -1
 
     private var texture: SurfaceTexture? = null
@@ -63,16 +64,17 @@ class KomaCamera(
     private var state = CameraState()
     private var stopping = false
     private var switching = false
-    private var requested: String? = null
+    private var requested = selected
+    private val rejectedZoom = mutableSetOf<CameraLens>()
     private var opening = 0
 
-    fun start(lensId: String?) {
+    fun start(lensId: String?, rawEnabled: Boolean = false) {
         if (closed) return
         if (orientationListener.canDetectOrientation()) orientationListener.enable()
-        selected = lensId
+        selected = Selection(lensId, rawEnabled)
         view.isOpaque = false
         view.surfaceTextureListener = this
-        if (view.isAvailable) view.surfaceTexture?.let { attach(it, lensId) }
+        if (view.isAvailable) view.surfaceTexture?.let { attach(it, selected) }
     }
 
     private fun rotation() = (view.display?.rotation ?: Surface.ROTATION_0) * 90
@@ -81,19 +83,13 @@ class KomaCamera(
         attach(surface, selected)
     }
 
-    private fun attach(surface: SurfaceTexture, id: String?) {
+    private fun attach(surface: SurfaceTexture, selection: Selection) {
         val degrees = rotation()
         lastRotation = degrees
         worker.post {
             display = degrees
-            if (texture === surface && current != null && requested == id && !switching) {
-                current?.transform()
-                val snapshot = state
-                main.post { if (!closed) onState(snapshot) }
-                return@post
-            }
             texture = surface
-            requested = id
+            requested = selection
             switch()
         }
     }
@@ -184,10 +180,12 @@ class KomaCamera(
         }) failure()
     }
 
-    private fun update(next: CameraState) {
-        if (next == state) return
+    private fun update(next: CameraState, force: Boolean = false) {
+        if (!force && next == state) return
         state = next
-        main.post { if (!closed) onState(next) }
+        // An earlier selection may already have a ready notification queued on main.
+        val selection = requested
+        main.post { if (!closed && selected === selection) onState(next) }
     }
 
     private fun switch() {
@@ -195,9 +193,9 @@ class KomaCamera(
         // also completes the shot if the view disappears before buffers arrive.
         switching = true
         if (current?.shot != null) return
-        current?.dispose()
         switching = false
         if (texture == null) {
+            current?.dispose()
             update(CameraState())
             quitWhenIdle()
             return
@@ -205,22 +203,27 @@ class KomaCamera(
         if (lenses.isEmpty()) {
             lenses = runCatching { CameraLens.enumerate(manager) }.getOrDefault(emptyList())
         }
-        val target = lenses.firstOrNull { it.lens.id == requested }
+        val target = lenses.firstOrNull { it.lens.id == requested.id }
             ?: lenses.minByOrNull { abs(it.lens.mm - 23) }
         if (target == null) {
+            current?.dispose()
             update(CameraState(error = "背面カメラを利用できません。写真を選んで取り込めます"))
             return
         }
-        attempt(target, target.raw != null)
+        val route = if (!requested.rawEnabled && target in rejectedZoom) CameraRoute(target)
+            else target.route(lenses, requested.rawEnabled)
+        if (current?.select(route) == true) return
+        current?.dispose()
+        attempt(route)
     }
 
     private fun quitWhenIdle() {
         if (stopping && opening == 0 && current == null) thread.quitSafely()
     }
 
-    private fun attempt(lens: CameraLens, raw: Boolean, retry: Int = 0) {
-        update(CameraState(lenses = lenses.map { it.lens }, lens = lens.lens))
-        val next = Session(lens, raw, retry)
+    private fun attempt(route: CameraRoute, retry: Int = 0) {
+        update(CameraState(lenses = lenses.map { it.lens }, lens = route.target.lens))
+        val next = Session(route, retry)
         current = next
         if (retry > 0) worker.postDelayed({ if (current === next) next.open() }, 350L * retry)
         else next.open()
@@ -229,10 +232,11 @@ class KomaCamera(
     private data class Subject(val bounds: Rect, val id: Int)
 
     private inner class Session(
-        val lens: CameraLens,
-        private val withRaw: Boolean,
+        private var route: CameraRoute,
         private val retry: Int
     ) {
+        val lens = route.stream
+        private val surfaceTexture = requireNotNull(texture)
         private var camera: CameraDevice? = null
         var session: CameraCaptureSession? = null
         private var preview: Surface? = null
@@ -240,6 +244,7 @@ class KomaCamera(
         private var raw: ImageReader? = null
         private var frame = Framing(lens, controls, display)
         private val openTimeout = Runnable { fail() }
+        private var zoomRatio = route.zoom
         var shot: CameraShot? = null
         var manual: Rect? = null
         var wantLock = false
@@ -253,16 +258,42 @@ class KomaCamera(
         private var precapture: Runnable? = null
         private var waiting = 0
 
+        /** Keep the device, preview and readers when only the requested field of view changes. */
+        fun select(next: CameraRoute): Boolean {
+            if (surfaceTexture !== texture || next.stream !== lens || route.withRaw != next.withRaw) return false
+            if (next == route) {
+                transform()
+                val available = if (state.ready && !requested.rawEnabled) next.target.raw != null else state.raw
+                update(state.copy(raw = available), force = true)
+                return true
+            }
+            route = next
+            zoomRatio = next.zoom ?: 1f
+            update(CameraState(lenses = state.lenses, lens = next.target.lens))
+            if (session != null) {
+                worker.removeCallbacks(openTimeout)
+                worker.postDelayed(openTimeout, 2_000L)
+            }
+            transform()
+            // A new request epoch excludes late preview frames from the old angle.
+            resetFocus()
+            return true
+        }
+
         private fun fail(busy: Boolean = false) {
             if (current !== this) return
             shot?.finish()
             if (current !== this) return
             dispose()
             when {
-                busy && retry < 2 -> attempt(lens, withRaw, retry + 1)
-                withRaw && !busy -> attempt(lens, false)
+                busy && retry < 2 -> attempt(route, retry + 1)
+                route.withRaw && !busy -> attempt(CameraRoute(route.target))
+                zoomRatio != null && !busy -> {
+                    rejectedZoom.add(route.target)
+                    attempt(CameraRoute(route.target))
+                }
                 else -> {
-                    lenses = lenses.filterNot { it === lens }
+                    lenses = lenses.filterNot { it === route.target }
                     if (lenses.isEmpty() || busy) {
                         update(CameraState(error = if (busy) "ほかのアプリがカメラを使用中です"
                             else "カメラを開けません。写真を選んで取り込めます"))
@@ -332,11 +363,10 @@ class KomaCamera(
             }
 
         private fun setup(device: CameraDevice) {
-            val surfaceTexture = requireNotNull(texture)
             surfaceTexture.setDefaultBufferSize(lens.preview.width, lens.preview.height)
             preview = Surface(surfaceTexture)
             jpeg = reader(lens.jpeg, ImageFormat.JPEG)
-            if (withRaw) raw = reader(requireNotNull(lens.raw), ImageFormat.RAW_SENSOR)
+            if (route.withRaw) raw = reader(requireNotNull(lens.raw), ImageFormat.RAW_SENSOR)
             transform()
             val outputs = listOfNotNull(preview, jpeg?.surface, raw?.surface).map {
                 OutputConfiguration(it).apply { lens.physicalId?.let { id -> setPhysicalCameraId(id) } }
@@ -381,6 +411,9 @@ class KomaCamera(
                 if (id != null && key in lens.physicalKeys) setPhysicalCameraKey(key, value, id)
             }
             put(R.CONTROL_MODE, R.CONTROL_MODE_AUTO)
+            // Camera2 defines AF/AE regions and faces in post-zoom coordinates.
+            // Use the stream's full active array and apply the ratio exactly once.
+            zoomRatio?.let { set(R.CONTROL_ZOOM_RATIO, it) }
             put(R.SCALER_ROTATE_AND_CROP, R.SCALER_ROTATE_AND_CROP_NONE)
             put(R.CONTROL_VIDEO_STABILIZATION_MODE, R.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             put(R.CONTROL_AE_MODE, when (if (lens.flash) flash else Flash.OFF) {
@@ -492,8 +525,10 @@ class KomaCamera(
             ) {
                 if (current !== this@Session || request.tag != epoch) return
                 if (!state.ready) {
+                    zoomRatio?.let { if (!zoomApplied(it, result[T.CONTROL_ZOOM_RATIO])) return }
                     worker.removeCallbacks(openTimeout)
-                    update(state.copy(ready = true, raw = raw != null, flash = lens.flash,
+                    val rawAvailable = if (requested.rawEnabled) raw != null else route.target.raw != null
+                    update(state.copy(ready = true, raw = rawAvailable, flash = lens.flash,
                         evMin = lens.evMin, evMax = lens.evMax))
                 }
                 val physical = lens.physicalId?.let { result.physicalCameraTotalResults[it] }
@@ -572,7 +607,7 @@ class KomaCamera(
             val flash = if (lens.flash) controls.flash else Flash.OFF
             val rotation = (lens.orientation - degrees + 360) % 360
             val output = requireNotNull(jpeg).surface
-            val dng = raw?.surface?.takeIf { flash == Flash.OFF && state.raw }
+            val dng = raw?.surface?.takeIf { recipe.captureRaw(flash, state.raw) }
             val pending = CameraShot(worker, lens, dir, rotation, output, dng) { outcome ->
                 shot = null
                 precapture?.let(worker::removeCallbacks)

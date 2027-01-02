@@ -16,14 +16,15 @@ class DngTest {
         compression: Int = 1,
         strip: Int = 1024,
         unknownRequired: Boolean = false,
-        forward: Boolean = true
+        forward: Boolean = true,
+        opcodes: ByteArray? = null
     ): ByteArray {
         val bytes = ByteArray(1024 + 16 * 14 * 2)
         val b = ByteBuffer.wrap(bytes).order(order)
         b.putShort(if (order == ByteOrder.LITTLE_ENDIAN) 0x4949 else 0x4d4d)
         b.putShort(42).putInt(8)
         b.position(10)
-        var next = 512
+        var next = 400
         var tags = 0
         fun tag(id: Int, type: Int, vararg values: Int) {
             val size = when (type) { 1, 7 -> 1; 3 -> 2; else -> 4 }
@@ -65,6 +66,8 @@ class DngTest {
         tag(50829, 4, 1, 1, 13, 15)
         if (forward) floats(50964, 0.436f, 0.385f, 0.143f, 0.222f, 0.717f, 0.061f, 0.014f, 0.097f, 0.714f)
         if (unknownRequired) tag(51009, 7, 0,0,0,1, 0,0,0,100, 1,3,0,0, 0,0,0,0, 0,0,0,0)
+        if (opcodes != null) tag(51009, 7, *IntArray(opcodes.size) { opcodes[it].toInt() })
+        check(b.position() + 4 <= 400 && next <= 1024)
         b.putShort(8, tags.toShort())
         b.position(1024)
         for (y in 0 until 14) for (x in 0 until 16) {
@@ -119,6 +122,57 @@ class DngTest {
             fixture().copyOf(34), fixture(unknownRequired = true)
         )
         bad.forEach { bytes -> assertThrows(IllegalArgumentException::class.java) { parse(bytes) } }
+    }
+
+    @Test fun unusableOptionalMatricesFallBackToTheMatchingColorProfile() {
+        val neutral = doubleArrayOf(0.5, 1.0, 0.25)
+        val color = doubleArrayOf(0.5,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,0.25)
+        val zero = DoubleArray(9)
+        val invalidWhite = DoubleArray(9) { if (it % 4 == 0) 4.0 else 0.0 }
+        fun convert(vararg tags: Pair<Int, DoubleArray>): DngColor {
+            val values = mapOf(50728 to neutral, *tags)
+            return DngColor { tag, _ -> values[tag] }
+        }
+        val expected = convert(50721 to color)
+        for (bad in listOf(zero, invalidWhite)) {
+            val actual = convert(50721 to color, 50723 to zero, 50964 to bad)
+            assertArrayEquals(expected.matrix, actual.matrix, 1e-6f)
+            assertArrayEquals(expected.balance, actual.balance, 1e-6f)
+        }
+        val second = convert(50721 to zero, 50722 to color, 50723 to invalidWhite)
+        assertArrayEquals(expected.matrix, second.matrix, 1e-6f)
+        assertThrows(IllegalArgumentException::class.java) { convert(50721 to zero, 50722 to zero) }
+        assertThrows(IllegalArgumentException::class.java) { convert(50721 to color, 50728 to DoubleArray(3)) }
+    }
+
+    @Test fun camera2MapsAreRelativeToActiveAreaAndOptionalAsASet() {
+        fun maps(optional: Boolean, lastGain: Float): ByteArray {
+            // Four big-endian opcodes inside a little-endian TIFF. Each covers
+            // one CFA phase of the 14x12 ActiveArea at raw sensor offset (1,1).
+            val b = ByteBuffer.allocate(4 + 4 * (16 + 80)).putInt(4)
+            for (k in 0..3) {
+                b.putInt(9).putInt(0x01030000).putInt(if (optional) 1 else 0).putInt(80)
+                for (v in intArrayOf(k / 2, k % 2, 12, 14, 0, 1, 2, 2, 1, 1)) b.putInt(v)
+                b.putDouble(1.0).putDouble(1.0).putDouble(0.0).putDouble(0.0).putInt(1)
+                b.putFloat(if (k == 3) lastGain else 2f + k)
+            }
+            return b.array()
+        }
+        parse(fixture(opcodes = maps(true, 5f))) { dng ->
+            assertEquals(4, dng.maps.size)
+            val row = FloatArray(4) { 1f }
+            for (map in dng.maps) map.correct(row, 12, 11, dng.active)
+            assertArrayEquals(floatArrayOf(4f, 5f, 4f, 5f), row, 0f)
+        }
+        parse(fixture(opcodes = maps(true, 0f))) { dng ->
+            assertTrue(dng.maps.isEmpty())
+            val row = FloatArray(dng.crop.width * 3)
+            DngBayer(dng, dng.crop).read(0, row)
+            for (value in row) assertEquals(0.25f, value, 0.004f)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            parse(fixture(opcodes = maps(false, 0f)))
+        }
     }
 
     @Test fun gainMapUsesBilinearInterpolationOnItsOwnColorPlane() {

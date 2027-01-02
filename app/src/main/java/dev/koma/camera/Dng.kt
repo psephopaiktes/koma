@@ -144,7 +144,11 @@ internal class Dng(private val input: RandomAccessFile) {
     }
     val color: DngColor
     val exposure = (values(50730, 1)?.single() ?: 0.0).coerceIn(-4.0, 4.0)
-    val noise = tag(51041)?.values(8)?.takeIf { it.size >= 2 && it.all { n -> n in 0.0..1.0 } }
+    val noise = try {
+        tag(51041)?.values(8)?.takeIf { it.size >= 2 && it.all { n -> n in 0.0..1.0 } }
+    } catch (_: IllegalArgumentException) {
+        null // Invalid optional NoiseProfile. Use DngBayer's default noise estimate.
+    }
     val maps = mutableListOf<GainMap>()
 
     private val offsets: IntArray
@@ -187,6 +191,10 @@ internal class Dng(private val input: RandomAccessFile) {
         for (id in intArrayOf(51008, 51009, 51022)) {
             val data = tag(id)?.buffer(1_048_576)?.order(ByteOrder.BIG_ENDIAN) ?: continue
             val count = data.int.also { require(it in 0..128) }
+            // Camera2 writes one optional map per Bayer site. Applying just
+            // three after rejecting a bad fourth would introduce a color cast.
+            val optionalMaps = mutableListOf<GainMap>()
+            var skipOptionalMaps = false
             repeat(count) {
                 val opcode = data.int
                 val version = data.int
@@ -194,14 +202,22 @@ internal class Dng(private val input: RandomAccessFile) {
                 val len = data.int
                 require(len in 0..data.remaining())
                 val end = data.position() + len
-                if (id == 51009 && opcode == 9 && version <= 0x01060000) {
-                    require(maps.size < 4)
-                    maps += GainMap(data.slice().apply { limit(len) })
+                val optional = flags and 1 != 0
+                if (id == 51009 && opcode == 9) {
+                    try {
+                        require(version in 0..0x01060000 && maps.size < 4)
+                        val map = GainMap(data.slice().apply { limit(len) })
+                        if (optional) optionalMaps += map else maps += map
+                    } catch (e: IllegalArgumentException) {
+                        if (!optional) throw e
+                        skipOptionalMaps = true
+                    }
                 } else {
-                    require(flags and 1 != 0) { "必須のDNG補正に対応していません" }
+                    require(optional) { "必須のDNG補正に対応していません" }
                 }
                 data.position(end)
             }
+            if (!skipOptionalMaps && maps.size + optionalMaps.size <= 4) maps += optionalMaps
         }
     }
 
@@ -215,6 +231,9 @@ internal class Dng(private val input: RandomAccessFile) {
 
 // GainMap opcode in OpcodeList2. Its payload is big-endian even in little-endian TIFFs.
 internal class GainMap(data: ByteBuffer) {
+    init {
+        require(data.remaining() >= 76) // 11 integers and 4 doubles precede the samples.
+    }
     private val top = data.int
     private val left = data.int
     private val bottom = data.int
@@ -235,26 +254,30 @@ internal class GainMap(data: ByteBuffer) {
         require(plane == 0 && planes == 1 && data.int == 1 && dy in 1..2 && dx in 1..2)
         require(top in 0..16384 && left in 0..16384 && bottom > top && right > left)
         require(rows in 1..256 && cols in 1..256)
+        require(data.remaining() == rows * cols * 4)
         require(stepX in 1e-8..10.0 && stepY in 1e-8..10.0 && x0 in -2.0..2.0 && y0 in -2.0..2.0)
         gains = FloatArray(rows * cols) { data.float.also { require(it in 0.01f..32f) } }
     }
 
     fun correct(row: FloatArray, y: Int, x: Int, area: Area) {
-        if (y !in top until bottom || (y - top) % dy != 0) return
-        val v = (((y - area.y + 0.5) / area.height - y0) / stepY).coerceIn(0.0, rows - 1.0)
+        // OpcodeList2 rectangles are relative to ActiveArea, not the sensor buffer.
+        val localY = y - area.y
+        val localX = x - area.x
+        if (localY !in top until bottom || (localY - top) % dy != 0) return
+        val v = (((localY + 0.5) / area.height - y0) / stepY).coerceIn(0.0, rows - 1.0)
         val a = v.toInt() * cols
         val b = minOf(a + cols, (rows - 1) * cols)
         val fy = (v - v.toInt()).toFloat()
-        var p = maxOf(x, left)
+        var p = maxOf(localX, left)
         if ((p - left) % dx != 0) p++
-        while (p < minOf(x + row.size, right)) {
-            val u = (((p - area.x + 0.5) / area.width - x0) / stepX).coerceIn(0.0, cols - 1.0)
+        while (p < minOf(localX + row.size, right)) {
+            val u = (((p + 0.5) / area.width - x0) / stepX).coerceIn(0.0, cols - 1.0)
             val i = u.toInt()
             val j = minOf(i + 1, cols - 1)
             val fx = (u - i).toFloat()
             val upper = gains[a + i] + fx * (gains[a + j] - gains[a + i])
             val lower = gains[b + i] + fx * (gains[b + j] - gains[b + i])
-            row[p - x] *= upper + fy * (lower - upper)
+            row[p - localX] *= upper + fy * (lower - upper)
             p += dx
         }
     }

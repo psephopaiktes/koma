@@ -8,8 +8,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,6 +32,17 @@ internal val GalleryPanel = Color(0xff1b201f)
 private fun Throwable.localized(fallback: String): String =
     message?.takeIf { it.any { char -> char in 'ぁ'..'ヿ' || char in '一'..'龯' } } ?: fallback
 
+/** Both screens use the same ordered results. Only the shot ID survives a reload. */
+internal class GalleryPhotos(shots: List<Shot>?, val rawOnly: Boolean) {
+    val loading = shots == null
+    val raw = shots.orEmpty().filter { it.raw != null }
+    val items = if (rawOnly) raw else shots.orEmpty()
+
+    fun pageOf(id: String?): Int? = id?.let { target ->
+        items.indexOfFirst { it.id == target }.takeIf { it >= 0 }
+    }
+}
+
 @Composable
 fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, defaultLook: Look) {
     val host = LocalContext.current
@@ -39,7 +52,11 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
     var shots by remember { mutableStateOf<List<Shot>?>(null) }
     var change by remember { mutableIntStateOf(0) }
     var pending by remember { mutableIntStateOf(0) }
-    var detail by remember { mutableStateOf<Shot?>(null) }
+    var rawOnly by rememberSaveable { mutableStateOf(false) }
+    val photos = remember(shots, rawOnly) { GalleryPhotos(shots, rawOnly) }
+    val grid = rememberLazyGridState()
+    var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    val page = remember(photos, detail) { photos.pageOf(detail) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var export by remember { mutableStateOf<List<Shot>>(emptyList()) }
     var delete by remember { mutableStateOf<Shot?>(null) }
@@ -184,6 +201,9 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
         shots = result.first
         pending = result.second
     }
+    LaunchedEffect(photos) {
+        if (!photos.loading && page == null) detail = null
+    }
     LaunchedEffect(incoming) {
         if (incoming.isNotEmpty()) {
             add(incoming)
@@ -198,7 +218,6 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
 
     Box(Modifier.fillMaxSize().background(GalleryBlack).safeDrawingPadding()) {
         val editing = draft
-        val current = detail
         when {
             editing != null -> key(editing.dir.name) {
                 GalleryEditor(
@@ -207,14 +226,16 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
                     onSave = { save(editing, it) }
                 )
             }
-            current != null -> GalleryDetail(
-                current, change, onBack = { back() }, onEdit = { openDraft(null, current) },
-                onShare = { share(listOf(current), false) }, onExport = { export = listOf(current) },
-                onDelete = { delete = current }
-            )
+            page != null -> key(photos) {
+                GalleryDetail(
+                    photos.items, page, change, onPage = { detail = it.id }, onBack = { back() },
+                    onEdit = { openDraft(null, it) }, onShare = { share(listOf(it), false) },
+                    onExport = { export = listOf(it) }, onDelete = { delete = it }
+                )
+            }
             else -> GalleryGrid(
-                shots, change, pending, selected,
-                onSelect = { selected = it }, onOpen = { detail = it }, onBack = { back() },
+                photos, grid, change, pending, selected, onRawOnly = { rawOnly = !rawOnly },
+                onSelect = { selected = it }, onOpen = { detail = it.id }, onBack = { back() },
                 onShare = { share(it, false) }, onExport = { export = it },
                 onPick = {
                     runCatching {
