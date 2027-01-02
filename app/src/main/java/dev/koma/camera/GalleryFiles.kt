@@ -20,9 +20,9 @@ internal data class Draft(
     val original: Shot?,
     val format: String,
     val initial: Recipe,
-    val generation: Long? = null
+    val jpegDigest: ByteArray? = null
 ) {
-    val canOverwrite get() = original?.uri != null && generation != null
+    val canOverwrite get() = original?.uri != null && jpegDigest != null
 }
 
 internal fun readDraft(c: Context, uri: Uri?, shot: Shot?, look: Look): Draft {
@@ -30,7 +30,7 @@ internal fun readDraft(c: Context, uri: Uri?, shot: Shot?, look: Look): Draft {
         uri.authority?.substringAfterLast('@') != "${c.packageName}.files") { "この写真は受け取れません" }
     val dir = Library.prepare(c)
     try {
-        val generation = shot?.let { runCatching { Library.editGeneration(c, it) }.getOrNull() }
+        val jpegDigest = shot?.let { runCatching { Library.editDigest(c, it) }.getOrNull() }
         val file = File(dir, "input")
         val limit = minOf(MAX_INPUT, dir.usableSpace - 96L * 1024 * 1024)
         val input = shot?.raw?.inputStream() ?: c.contentResolver.openInputStream(
@@ -68,7 +68,7 @@ internal fun readDraft(c: Context, uri: Uri?, shot: Shot?, look: Look): Draft {
             editEv = if (raw) shot.record.recipe.editEv else 0f,
             light = if (raw) shot.record.recipe.light else null
         ) ?: Recipe(look, if (look == Look.CAMERA) Ratio.SENSOR else Ratio.FILM, imported = true)
-        return Draft(dir, src, shot, format, recipe, generation)
+        return Draft(dir, src, shot, format, recipe, jpegDigest)
     } catch (e: Throwable) {
         Library.cancel(dir)
         throw e

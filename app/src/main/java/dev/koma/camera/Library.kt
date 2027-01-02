@@ -293,21 +293,40 @@ object Library {
     }
 
     // Only a published KOMA JPEG is editable in place. No import URI is ever a
-    // write target. Compare MediaStore's generation again after rendering.
-    internal fun editGeneration(c: Context, shot: Shot): Long? {
+    // write target. Revalidate ownership even on crash recovery.
+    private fun editUri(c: Context, shot: Shot): Uri? {
         val uri = shot.uri ?: return null
         val archiveDir = File(archive(c), shot.id)
         if (shot.record.phase != SavePhase.DONE || shot.dir != archiveDir ||
             archiveDir.canonicalFile != File(archive(c).canonicalFile, shot.id) ||
             ContentUris.withAppendedId(collection, ContentUris.parseId(uri)) != uri) return null
         val projection = arrayOf(M.OWNER_PACKAGE_NAME, M.DISPLAY_NAME, M.RELATIVE_PATH, M.MIME_TYPE,
-            M.IS_PENDING, M.IS_TRASHED, M.GENERATION_MODIFIED)
+            M.IS_PENDING, M.IS_TRASHED)
         return c.contentResolver.query(uri, projection, null, null, null)?.use {
             if (it.moveToFirst() && it.getString(0) == c.packageName &&
                 it.getString(1) == "KOMA_${shot.id}.jpg" && it.getString(2) == PATH &&
-                it.getString(3) == "image/jpeg" && it.getInt(4) == 0 && it.getInt(5) == 0 &&
-                !it.isNull(6)) it.getLong(6) else null
+                it.getString(3) == "image/jpeg" && it.getInt(4) == 0 && it.getInt(5) == 0) uri else null
         }
+    }
+
+    // MediaStore can advance GENERATION_MODIFIED during a delayed scan even
+    // when no pixel or EXIF changed. The JPEG bytes are the edit precondition.
+    internal fun editDigest(c: Context, shot: Shot): ByteArray? {
+        val uri = editUri(c, shot) ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        checkNotNull(c.contentResolver.openInputStream(uri)).use { input ->
+            val buffer = ByteArray(65536)
+            var total = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n == -1) break
+                total += n
+                check(n > 0 && total <= MAX_INPUT)
+                digest.update(buffer, 0, n)
+            }
+            check(total >= 4)
+        }
+        return digest.digest()
     }
 
     private fun edits(c: Context) = File(c.noBackupFilesDir, "edits")
@@ -320,7 +339,7 @@ object Library {
             val record = SaveRecord.read(undo)
             val dir = File(archive(c), undo.name)
             val shot = Shot(dir, record, null)
-            check(SaveRecord.read(dir).uri == record.uri && editGeneration(c, shot) != null)
+            check(SaveRecord.read(dir).uri == record.uri && editUri(c, shot) != null)
             val backup = File(undo, "before.jpg")
             check(backup.length() in 4..MAX_INPUT)
             writeChecked(c, checkNotNull(shot.uri), backup)
@@ -335,12 +354,9 @@ object Library {
             val shot = checkNotNull(item.original)
             val uri = checkNotNull(shot.uri)
             check(item.canOverwrite && item.dir.parentFile == work(c) && !item.dir.armed())
-            fun unchanged() {
-                check(SaveRecord.read(shot.dir) == shot.record && editGeneration(c, shot) == item.generation) {
-                    "写真が変更されました。開き直すか、別で保存してください"
-                }
-            }
-            unchanged()
+            val expected = checkNotNull(item.jpegDigest)
+            val changed = "写真が変更されました。開き直すか、別で保存してください"
+            check(SaveRecord.read(shot.dir) == shot.record && editUri(c, shot) == uri) { changed }
             val undo = File(edits(c).ensure(), shot.id)
             check(!undo.armed()) { "前の編集を復旧してからやり直してください" }
             undo.ensure()
@@ -348,12 +364,15 @@ object Library {
             val output = File(item.dir, "edited.jpg")
             val commit = File(undo, SaveRecord.RECORD)
             try {
+                val digest = MessageDigest.getInstance("SHA-256")
                 checkNotNull(c.contentResolver.openInputStream(uri)).use { input ->
                     original.outputStream().use { dest ->
-                        check(copyBounded(input, dest, minOf(MAX_INPUT, undo.usableSpace - 64 * MIB)) >= 4)
+                        val bytes = java.security.DigestInputStream(input, digest)
+                        check(copyBounded(bytes, dest, minOf(MAX_INPUT, undo.usableSpace - 64 * MIB)) >= 4)
                         dest.fd.sync()
                     }
                 }
+                check(expected.contentEquals(digest.digest())) { changed }
                 // Preserve the JPEG's camera EXIF even if the DNG lacks an ExifIFD.
                 // Only the explicitly selected input is eligible for development.
                 val result = Render.develop(item.source, output, recipe, exifSource = original)
@@ -363,7 +382,8 @@ object Library {
                         light = recipe.light ?: shot.record.recipe.light),
                     usedRaw = result.usedRaw, warning = result.warning
                 )
-                unchanged()
+                check(SaveRecord.read(shot.dir) == shot.record &&
+                    expected.contentEquals(editDigest(c, shot))) { changed }
                 shot.record.persist(undo)
                 writeChecked(c, uri, output)
                 next.persist(shot.dir)

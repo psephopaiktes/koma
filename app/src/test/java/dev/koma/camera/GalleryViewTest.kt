@@ -106,7 +106,7 @@ class GalleryViewTest {
                 val recipe = Recipe(Look.CAMERA, Ratio.SENSOR, imported = true)
                 val record = SaveRecord(recipe, null, raw.name, SavePhase.DONE, "content://test/1", true)
                 val original = Shot(File(activity.cacheDir, "1-test"), record, raw)
-                val draft = Draft(activity.cacheDir, Source(null, raw), original, "DNG", recipe, generation = 1L)
+                val draft = Draft(activity.cacheDir, Source(null, raw), original, "DNG", recipe, jpegDigest = ByteArray(32))
                 val saves = mutableListOf<Boolean>()
                 val editor = show {
                     GalleryEditor(draft, 1, onCancel = {}, onSkip = {},

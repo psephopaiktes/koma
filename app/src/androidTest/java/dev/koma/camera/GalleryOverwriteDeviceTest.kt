@@ -88,6 +88,14 @@ class GalleryOverwriteDeviceTest {
             assertFalse(imported.canOverwrite)
             reject(imported)
             assertArrayEquals(untouched, jpeg(otherUri))
+            // A real concurrent change, even to another JPEG in the same row,
+            // must not be mistaken for a metadata-only MediaStore rescan.
+            val competing = draft(other)
+            val changed = jpeg(uri)
+            assertFalse(untouched.contentEquals(changed))
+            checkNotNull(resolver.openOutputStream(otherUri, "wt")).use { it.write(changed) }
+            reject(competing)
+            assertArrayEquals(changed, jpeg(otherUri))
             val stale = draft(other)
             assertTrue(stale.canOverwrite)
             Library.delete(c, other, jpeg = true, raw = false)
