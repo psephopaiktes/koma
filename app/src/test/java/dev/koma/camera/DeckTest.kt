@@ -19,12 +19,10 @@ import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.time.Duration
 import org.junit.Assert.*
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -33,9 +31,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DeckTest {
-    @Before fun resetFinderPreferences() {
-        // Each case starts from a clean install. Launches within one case share preferences.
-        RuntimeEnvironment.getApplication().getSharedPreferences("finder", 0).edit().clear().commit()
+    // Reset the actual ViewModel's preferences, not Robolectric's process context.
+    // A second activity within a test must still see the settings from the first.
+    private fun freshFinder(model: ShootModel): FinderUi {
+        check(model.prefs.edit().clear().commit())
+        model.look = Look.CAMERA
+        return FinderUi(model)
     }
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -49,7 +50,7 @@ class DeckTest {
                 main.idleFor(Duration.ofMillis(100))
             }
             assertFalse(model.busy)
-            val ui = FinderUi(model)
+            val ui = freshFinder(model)
             val primary = Lens("primary",23)
             ui.state = CameraState(lenses = listOf(Lens("wide",14),primary,Lens("tele",85)),
                 lens = primary, ready = true, raw = true, flash = true)
@@ -134,7 +135,7 @@ class DeckTest {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
             }
             assertFalse(model.busy)
-            val ui = FinderUi(model).apply { updateCamera(ready) }
+            val ui = freshFinder(model).apply { updateCamera(ready) }
             ui.flash = Flash.AUTO
             ui.switch(Look.SNAP)
             assertEquals(Flash.ON, ui.flash)
@@ -185,7 +186,7 @@ class DeckTest {
                 main.idleFor(Duration.ofMillis(100))
             }
             assertFalse(model.busy)
-            val ui = FinderUi(model)
+            val ui = freshFinder(model)
             val one = Lens("1", 23)
             val other = Lens("2", 85)
             val ready = CameraState(listOf(one, other), one, ready = true, raw = true)
