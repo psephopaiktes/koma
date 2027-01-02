@@ -10,7 +10,8 @@ import android.service.quicksettings.TileService
 
 internal const val OPEN_FINDER = "dev.koma.camera.action.OPEN_FINDER"
 
-internal fun finderIntent(context: Context) = Intent(context, MainActivity::class.java)
+internal fun finderIntent(context: Context, locked: Boolean = false) =
+    Intent(context, if (locked) LockedCameraActivity::class.java else MainActivity::class.java)
     .setAction(OPEN_FINDER)
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
@@ -25,12 +26,8 @@ class CameraTileService : TileService() {
     }
 
     override fun onClick() {
-        // MainActivity can display saved photos. Never show it over the keyguard.
-        if (isLocked) unlockAndRun { openFinder() } else openFinder()
-    }
-
-    private fun openFinder() {
-        val intent = finderIntent(this)
+        // Only the isolated capture activity can appear over the keyguard.
+        val intent = finderIntent(this, locked = isLocked)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
         } else {

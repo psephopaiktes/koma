@@ -3,6 +3,7 @@ package dev.koma.camera
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.view.Surface
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
@@ -337,7 +338,12 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
                     Box(Modifier.quarterTurn(turn)) { FlashControl(ui) }
                     if (ui.expanded) {
                         RawSwitch(ui)
-                        Box(Modifier.quarterTurn(turn)) { Adjust(ui) }
+                        Box(Modifier.quarterTurn(turn)) {
+                            if (ui.model.captureOnly) {
+                                Icon(Icons.Default.Lock, "撮影専用", Modifier.size(48.dp).padding(12.dp),
+                                    tint = Color.White)
+                            } else Adjust(ui)
+                        }
                     }
                 }
             }
@@ -348,7 +354,15 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
                 if (ui.expanded || ui.quick) RatioBar(ui, horizontal)
                 if (!ui.expanded) QuickRatio(ui, horizontal, Modifier)
                 Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    Box(Modifier.align(Alignment.CenterStart).quarterTurn(turn)) { Thumbnail(ui, thumb) }
+                    Box(Modifier.align(Alignment.CenterStart).quarterTurn(turn)) {
+                        if (ui.model.captureOnly) {
+                            val activity = LocalActivity.current
+                            IconButton(onClick = { activity?.finish() }, enabled = !ui.frozen,
+                                modifier = Modifier.size(52.dp).panel()) {
+                                Icon(Icons.Default.Close, "撮影を閉じる", tint = Color.White)
+                            }
+                        } else Thumbnail(ui, thumb)
+                    }
                     Box(Modifier.align(Alignment.Center).quarterTurn(turn)) { ShotButton(ui) }
                     Box(Modifier.align(Alignment.CenterEnd)) { Fold(ui) }
                 }

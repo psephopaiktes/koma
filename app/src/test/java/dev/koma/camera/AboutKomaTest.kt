@@ -1,10 +1,13 @@
 package dev.koma.camera
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Looper
+import android.view.WindowManager
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.node.RootForTest
@@ -26,31 +29,31 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 
+private fun root(view: View): SemanticsNode? {
+    if (view is RootForTest) return view.semanticsOwner.rootSemanticsNode
+    if (view !is ViewGroup) return null
+    return (0 until view.childCount).firstNotNullOfOrNull { root(view.getChildAt(it)) }
+}
+
+private fun SemanticsNode.find(match: (SemanticsNode) -> Boolean): SemanticsNode? =
+    if (match(this)) this else children.firstNotNullOfOrNull { it.find(match) }
+
+private fun View.named(label: String) = checkNotNull(root(this)?.find { node ->
+    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
+        node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+}) { "Missing accessible item $label" }
+
+private fun View.assertMissing(text: String) {
+    assertNull(root(this)?.find { node ->
+        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(text) } == true
+    })
+}
+
 @RunWith(RobolectricTestRunner::class)
 // Use the oldest supported Android version and a separate Compose frame clock.
 @Config(sdk = [31], qualifiers = "ja-rJP-w760dp-h360dp-land-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AboutKomaTest {
-    private fun root(view: View): SemanticsNode? {
-        if (view is RootForTest) return view.semanticsOwner.rootSemanticsNode
-        if (view !is ViewGroup) return null
-        return (0 until view.childCount).firstNotNullOfOrNull { root(view.getChildAt(it)) }
-    }
-
-    private fun SemanticsNode.find(match: (SemanticsNode) -> Boolean): SemanticsNode? =
-        if (match(this)) this else children.firstNotNullOfOrNull { it.find(match) }
-
-    private fun View.named(label: String) = checkNotNull(root(this)?.find { node ->
-        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true ||
-            node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
-    }) { "Missing accessible item $label" }
-
-    private fun View.assertMissing(text: String) {
-        assertNull(root(this)?.find { node ->
-            node.config.getOrNull(SemanticsProperties.Text)?.any { it.text.contains(text) } == true
-        })
-    }
-
     @Test fun policyOpensWithoutCameraAccessAndReturnsToTheOriginalSettingsSheet() {
         val main = shadowOf(Looper.getMainLooper())
         fun settle() = main.idleFor(Duration.ofMillis(800))
@@ -142,6 +145,67 @@ class AboutKomaTest {
                     export.assertMissing("確認用ZIP")
                 }
             }
+        }
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class LockedCameraTest {
+    @Test fun isolatedCameraCannotOpenPhotosOrChangeNormalPreferences() {
+        val share = Intent(Intent.ACTION_SEND).setType("image/jpeg")
+            .putExtra(Intent.EXTRA_STREAM, Uri.parse("content://media/test/1"))
+        Robolectric.buildActivity(LockedCameraActivity::class.java, share).setup().use { controller ->
+            val activity = controller.get()
+            val model = activity.model
+            val main = shadowOf(Looper.getMainLooper())
+            fun settle() = main.idleFor(Duration.ofMillis(800))
+            settle()
+            assertTrue(model.captureOnly)
+            assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            assertFalse(model.asked)
+            assertFalse(model.gallery)
+            assertTrue(model.incoming.isEmpty())
+            controller.newIntent(share)
+            assertTrue(model.incoming.isEmpty())
+            assertFalse(model.gallery)
+            val denied = activity.window.decorView
+            denied.named("閉じる")
+            for (text in listOf("写真を選ぶ", "KOMAについて", "カメラを許可する", "保存を再試行")) {
+                denied.assertMissing(text)
+            }
+            val before = model.prefs.all.toMap()
+            val ui = FinderUi(model)
+            ui.toggle()
+            ui.choose(Ratio.SQUARE)
+            val original = model.look
+            ui.switch(if (ui.snap) Look.CAMERA else Look.SNAP)
+            ui.switch(original)
+            assertEquals(Ratio.SQUARE, ui.ratio)
+            assertEquals(before, model.prefs.all)
+            ui.expanded = true
+            ui.state = CameraState(ready = true, raw = true, flash = true)
+            ui.changeRaw(true)
+            assertTrue(ui.recipe().keepRaw)
+            val view = ComposeView(activity)
+            activity.setContentView(view)
+            view.setContent {
+                MaterialTheme(colorScheme = darkColorScheme()) {
+                    Box { Deck(ui, horizontal = false, thumb = null) }
+                }
+            }
+            settle()
+            view.named("撮影")
+            view.named("撮影専用")
+            view.named("撮影を閉じる")
+            for (name in listOf("最近の撮影と写真の取り込み", "撮影設定")) {
+                assertNull(root(view)?.find { node ->
+                    node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(name) == true
+                })
+            }
+            controller.pause().stop()
+            assertTrue(activity.isFinishing)
         }
     }
 }

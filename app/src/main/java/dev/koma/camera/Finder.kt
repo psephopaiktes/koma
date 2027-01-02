@@ -36,7 +36,9 @@ import kotlin.math.abs
 
 internal class FinderUi(val model: ShootModel) {
     private val prefs = model.prefs
-    private fun readRatio(look: Look) = Ratio.entries.firstOrNull { it.name == prefs.getString(look.name, "") }
+    private val sessionRatios = mutableMapOf<Look, Ratio>()
+    private fun readRatio(look: Look) = sessionRatios[look]
+        ?: Ratio.entries.firstOrNull { it.name == prefs.getString(look.name, "") }
         ?: if (look == Look.CAMERA) Ratio.SENSOR else Ratio.FILM
     var expanded by mutableStateOf(prefs.getBoolean("expanded", true))
     var quick by mutableStateOf(false)
@@ -99,13 +101,14 @@ internal class FinderUi(val model: ShootModel) {
     fun toggle() {
         expanded = !expanded
         quick = false
-        prefs.edit { putBoolean("expanded", expanded) }
+        if (!model.captureOnly) prefs.edit { putBoolean("expanded", expanded) }
     }
 
     fun choose(value: Ratio) {
         ratio = value
         quick = false
-        prefs.edit { putString(model.look.name, value.name) }
+        if (model.captureOnly) sessionRatios[model.look] = value
+        else prefs.edit { putString(model.look.name, value.name) }
     }
 
     fun switch(look: Look, lens: String? = null) {
@@ -119,7 +122,7 @@ internal class FinderUi(val model: ShootModel) {
         ratio = readRatio(look)
         exposure = 0f
         target = null
-        prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
+        if (!model.captureOnly) prefs.edit { putBoolean("snap", snap); putString("lens", preferred) }
         if (next != state.lens?.id) {
             // Select immediately so a quick tap back can supersede an in-flight switch.
             state = state.copy(lens = state.lenses.firstOrNull { it.id == next }, ready = false, locked = false)
@@ -166,7 +169,7 @@ internal class FinderUi(val model: ShootModel) {
 }
 
 @Composable
-internal fun Finder(activity: MainActivity, model: ShootModel) {
+internal fun Finder(activity: FinderActivity, model: ShootModel) {
     val ui = remember { FinderUi(model) }
     LaunchedEffect(model.finderRequested) {
         if (model.finderRequested) {
@@ -185,7 +188,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
             ui.remaining = 0
             ui.target = null
             ui.exposure = 0f
-        } else if (!activity.permitted && !model.asked) {
+        } else if (!model.captureOnly && !activity.permitted && !model.asked) {
             model.asked = true
             permission.launch(Manifest.permission.CAMERA)
         }
@@ -209,7 +212,9 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         }
     }
     val thumb by produceState<android.graphics.Bitmap?>(null, model.revision, active) {
-        if (active) value = withContext(Dispatchers.IO) { runCatching { latestThumb(activity) }.getOrNull() }
+        if (active && !model.captureOnly) {
+            value = withContext(Dispatchers.IO) { runCatching { latestThumb(activity) }.getOrNull() }
+        }
     }
     DisposableEffect(active, ui.settings, ui.state.ready) {
         activity.shutter = if (active && !ui.settings && ui.state.ready) ui::shoot else null
@@ -240,17 +245,29 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("KOMA", letterSpacing = 5.sp, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(16.dp))
-                Text(if (denied) "撮影にはカメラの許可が必要です" else ui.state.error.orEmpty())
+                Text(when {
+                    model.captureOnly && denied -> "ロックを解除して、KOMAでカメラの使用を許可してください"
+                    model.captureOnly -> "カメラに接続できません"
+                    denied -> "撮影にはカメラの許可が必要です"
+                    else -> ui.state.error.orEmpty()
+                })
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = {
-                    if (!denied) { ui.preferred = null; retry++ }
-                    else if (activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))
-                        permission.launch(Manifest.permission.CAMERA)
-                    else activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:" + activity.packageName)))
-                }) { Text(if (denied) "カメラを許可する" else "再接続") }
-                TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
-                AboutKomaEntry(model, compact = true)
+                if (!denied) {
+                    Button(onClick = { ui.preferred = null; retry++ }) { Text("再接続") }
+                } else if (!model.captureOnly) {
+                    Button(onClick = {
+                        if (activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA))
+                            permission.launch(Manifest.permission.CAMERA)
+                        else activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + activity.packageName)))
+                    }) { Text("カメラを許可する") }
+                }
+                if (model.captureOnly) {
+                    TextButton(onClick = { activity.finish() }) { Text("閉じる") }
+                } else {
+                    TextButton(onClick = { model.gallery = true }) { Text("写真を選ぶ") }
+                    AboutKomaEntry(model, compact = true)
+                }
             }
         } else {
             if (preparing && showProgress) CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -267,6 +284,7 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         ui.quick = false
         ui.remaining = 0
     }
+    if (model.captureOnly) return
     if (ui.settings) SettingsSheet(ui)
     model.error?.let { error ->
         AlertDialog(

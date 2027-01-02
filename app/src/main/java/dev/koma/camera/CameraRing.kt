@@ -23,7 +23,7 @@ private fun SensorManager.ring(): Sensor? {
 }
 
 @Composable
-internal fun CameraRing(activity: MainActivity, ui: FinderUi, enabled: Boolean) {
+internal fun CameraRing(activity: FinderActivity, ui: FinderUi, enabled: Boolean) {
     // Keep the same counter baseline while the selected physical camera reopens.
     DisposableEffect(activity, ui, enabled) {
         if (!enabled) return@DisposableEffect onDispose { }

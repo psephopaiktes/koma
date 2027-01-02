@@ -26,6 +26,16 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- System UI checks showWhenLocked before the pending intent reaches onCreate. -->
+        <activity
+            android:name=".LockedCameraActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="${applicationId}.locked"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:launchMode="singleTop" />
         <service
             android:name=".CameraTileService"
             android:exported="true"

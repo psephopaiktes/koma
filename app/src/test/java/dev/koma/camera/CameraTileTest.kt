@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.service.quicksettings.TileService
 import org.junit.Assert.*
@@ -17,7 +18,7 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 
-// Hold the unlock callback until the test simulates success or cancellation.
+// Capture both platform launch APIs without starting a real system keyguard.
 @Implements(TileService::class)
 class TileHost {
     var locked = false
@@ -35,7 +36,7 @@ class TileHost {
 @Config(sdk = [33, 34], shadows = [TileHost::class])
 class CameraTileTest {
     @Suppress("DEPRECATION")
-    @Test fun systemTileTargetsTheFinderAndWaitsForUnlock() {
+    @Test fun tileOnlyTargetsTheIsolatedCameraWhileLocked() {
         val service = Robolectric.buildService(CameraTileService::class.java).create().get()
         val info = checkNotNull(service.packageManager.resolveService(
             Intent(TileService.ACTION_QS_TILE).setPackage(service.packageName), 0
@@ -45,7 +46,19 @@ class CameraTileTest {
         assertEquals(Manifest.permission.BIND_QUICK_SETTINGS_TILE, info.permission)
         assertNotEquals(0, info.icon)
         val host = Shadow.extract<TileHost>(service)
-        fun checkLaunch() {
+        val normal = ComponentName(service, MainActivity::class.java)
+        val isolated = ComponentName(service, LockedCameraActivity::class.java)
+        val activity = service.packageManager.getActivityInfo(isolated, 0)
+        assertFalse(activity.exported)
+        assertTrue(activity.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
+        assertTrue(activity.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
+        assertNotEquals(service.packageManager.getActivityInfo(normal, 0).taskAffinity, activity.taskAffinity)
+        fun checkLaunch(locked: Boolean) {
+            host.locked = locked
+            host.direct = null
+            host.pending = null
+            service.onClick()
+            assertNull(host.challenge)
             val intent = if (Build.VERSION.SDK_INT >= 34) {
                 assertNull(host.direct)
                 val pending = checkNotNull(host.pending)
@@ -57,26 +70,11 @@ class CameraTileTest {
                 checkNotNull(host.direct)
             }
             assertEquals(OPEN_FINDER, intent.action)
-            assertEquals(ComponentName(service, MainActivity::class.java), intent.component)
+            assertEquals(if (locked) isolated else normal, intent.component)
             assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP, intent.flags)
         }
-        host.locked = true
-        service.onClick()
-        assertNotNull(host.challenge)
-        host.challenge = null // cancelled
-        assertNull(host.pending)
-        assertNull(host.direct)
-        service.onClick()
-        assertNull(host.pending)
-        assertNull(host.direct)
-        host.locked = false
-        checkNotNull(host.challenge).run()
-        checkLaunch()
-        host.challenge = null
-        host.pending = null
-        host.direct = null
-        service.onClick()
-        assertNull(host.challenge)
-        checkLaunch()
+        checkLaunch(locked = false)
+        checkLaunch(locked = true)
+        checkLaunch(locked = false)
     }
 }

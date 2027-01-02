@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,51 +26,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FinderActivity() {
     private val model by viewModels<ShootModel>()
-    internal var shutter: (() -> Unit)? = null
-    internal var rotaryZoom: ((Float) -> Unit)? = null
-    internal var permitted by mutableStateOf(false)
 
-    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
         if (savedInstanceState == null) receive(intent)
-        setContent {
-            val accent = if (model.look == Look.SNAP) Peach else Mint
-            val colors = darkColorScheme(
-                primary = accent, onPrimary = Color(0xff122520),
-                secondary = Peach, onSecondary = Color(0xff332116),
-                surface = Color(0xff131716), background = Color(0xff0c0f0e),
-                primaryContainer = Color(0xff285042), onPrimaryContainer = Mint
-            )
-            MaterialExpressiveTheme(colorScheme = colors) {
-                Surface(Modifier.fillMaxSize()) {
-                    val gallery = model.gallery
-                    val controller = remember { WindowCompat.getInsetsController(window, window.decorView) }
-                    LaunchedEffect(gallery) {
-                        controller.systemBarsBehavior =
-                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                        if (gallery) controller.show(WindowInsetsCompat.Type.systemBars())
-                        else controller.hide(WindowInsetsCompat.Type.systemBars())
-                    }
-                    Box(Modifier.fillMaxSize()) {
-                        if (gallery) {
-                            Gallery(model) { model.incoming = emptyList(); model.gallery = false }
-                        } else {
-                            Finder(this@MainActivity, model)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        permitted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        showFinder(model)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -98,6 +64,68 @@ class MainActivity : ComponentActivity() {
             model.incoming = incoming
             model.gallery = true
         }
+    }
+}
+
+// This task never handles shares or transitions into the regular app, even after unlock.
+class LockedCameraActivity : FinderActivity() {
+    internal val model by viewModels<ShootModel> {
+        viewModelFactory { initializer { ShootModel(application, captureOnly = true) } }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        showFinder(model)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isFinishing) finish()
+    }
+}
+
+abstract class FinderActivity : ComponentActivity() {
+    internal var shutter: (() -> Unit)? = null
+    internal var rotaryZoom: ((Float) -> Unit)? = null
+    internal var permitted by mutableStateOf(false)
+
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    internal fun showFinder(model: ShootModel) {
+        enableEdgeToEdge()
+        setContent {
+            val accent = if (model.look == Look.SNAP) Peach else Mint
+            val colors = darkColorScheme(
+                primary = accent, onPrimary = Color(0xff122520),
+                secondary = Peach, onSecondary = Color(0xff332116),
+                surface = Color(0xff131716), background = Color(0xff0c0f0e),
+                primaryContainer = Color(0xff285042), onPrimaryContainer = Mint
+            )
+            MaterialExpressiveTheme(colorScheme = colors) {
+                Surface(Modifier.fillMaxSize()) {
+                    val gallery = !model.captureOnly && model.gallery
+                    val controller = remember { WindowCompat.getInsetsController(window, window.decorView) }
+                    LaunchedEffect(gallery) {
+                        controller.systemBarsBehavior =
+                            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        if (gallery) controller.show(WindowInsetsCompat.Type.systemBars())
+                        else controller.hide(WindowInsetsCompat.Type.systemBars())
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        if (gallery) {
+                            Gallery(model) { model.incoming = emptyList(); model.gallery = false }
+                        } else {
+                            Finder(this@FinderActivity, model)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        permitted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -132,7 +160,10 @@ class MainActivity : ComponentActivity() {
 val Mint = Color(0xffb5ebd5)
 val Peach = Color(0xffffb58e)
 
-internal class ShootModel(private val app: Application) : AndroidViewModel(app) {
+internal class ShootModel @JvmOverloads constructor(
+    private val app: Application,
+    val captureOnly: Boolean = false
+) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("finder", 0)
     var developerMode by mutableStateOf(prefs.getBoolean("developerMode", false))
         private set
@@ -169,11 +200,17 @@ internal class ShootModel(private val app: Application) : AndroidViewModel(app) 
     init { recover() }
 
     private fun report(warning: String?, failure: String?) {
+        if (failure != null && captureOnly) {
+            notice = "撮影・保存できませんでした。ロック解除後にKOMAで確認してください"
+            return
+        }
         if (failure != null) error = failure
         captureNotice(warning)?.let { notice = it }
     }
 
     fun recover() {
+        // Recovery can publish previous imports and edits. Leave them to the normal task.
+        if (captureOnly) return
         error = null
         CaptureQueue.recover(app, ::report)
     }
