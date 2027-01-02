@@ -31,7 +31,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
+// Use a distinct Robolectric runtime from GallerySwipeTest. Compose keeps its
+// frame clock across test activities but Robolectric resets the Choreographer.
+@Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GalleryViewTest {
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
