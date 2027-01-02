@@ -19,10 +19,12 @@ import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.time.Duration
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -31,6 +33,11 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33], qualifiers = "ja-rJP-w360dp-h760dp-port-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DeckTest {
+    @Before fun resetFinderPreferences() {
+        // Each case starts from a clean install. Launches within one case share preferences.
+        RuntimeEnvironment.getApplication().getSharedPreferences("finder", 0).edit().clear().commit()
+    }
+
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
     @Test fun canSwitchLooksWithoutReopeningPrimaryLensAndRemembersRatios() {
         Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().use {
@@ -46,21 +53,20 @@ class DeckTest {
             val primary = Lens("primary",23)
             ui.state = CameraState(lenses = listOf(Lens("wide",14),primary,Lens("tele",85)),
                 lens = primary, ready = true, raw = true, flash = true)
-            // Use a new composition instead of reusing MainActivity's permission screen.
-            val finder = ComposeView(activity)
-            activity.setContentView(finder)
-            finder.setContent {
-                MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = if (ui.snap) Peach else Mint)) {
-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                        listOf(Color(0xff497187),Color(0xffadc4c9),Color(0xff415964))))) {
-                        FinderOverlay(ui, false)
-                        Deck(ui, false, null)
-                    }
-                }
-            }
             val previews = mutableSetOf<Int>()
             fun inspect(name: String) {
-                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                // Use a new composition instead of reusing MainActivity's permission screen.
+                val finder = ComposeView(activity)
+                activity.setContentView(finder)
+                finder.setContent {
+                    MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = if (ui.snap) Peach else Mint)) {
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                            listOf(Color(0xff497187),Color(0xffadc4c9),Color(0xff415964))))) {
+                            FinderOverlay(ui, false)
+                            Deck(ui, false, null)
+                        }
+                    }
+                }
                 main.idleFor(Duration.ofMillis(700))
                 val root = activity.window.decorView
                 assertTrue(root.width > 0 && root.height > root.width)
@@ -75,6 +81,7 @@ class DeckTest {
             }
             val icon = activity.getDrawable(R.mipmap.ic_launcher) as AdaptiveIconDrawable
             assertNotNull(icon.monochrome)
+            assertTrue(ui.expanded)
             assertFalse(model.keepRaw)
             assertEquals(Flash.OFF, ui.flash)
             ui.flash = Flash.AUTO
