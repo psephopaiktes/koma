@@ -84,6 +84,7 @@ private fun AboutKomaDialog(model: ShootModel, onBack: () -> Unit) {
                         }
                         HorizontalDivider(Modifier.padding(top = 24.dp))
                         DeveloperModeSetting(model.developerMode, model::updateDeveloperMode)
+                        if (model.developerMode) CameraLaunchTestPanel()
                         HorizontalDivider(Modifier.padding(bottom = 24.dp))
                         PrivacyPolicy()
                     }
@@ -100,7 +101,7 @@ private fun DeveloperModeSetting(enabled: Boolean, onChange: (Boolean) -> Unit) 
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Column(Modifier.weight(1f)) {
             Text("開発者モード", style = MaterialTheme.typography.titleMedium)
-            Text("ズームリングの受信状況と確認用ZIPの書き出しを表示します。",
+            Text("カメラ起動テスト、リングの受信状況、確認用ZIPの書き出しを表示します。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = enabled, onCheckedChange = null)

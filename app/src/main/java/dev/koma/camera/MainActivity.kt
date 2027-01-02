@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -34,17 +35,22 @@ class MainActivity : FinderActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) receive(intent)
+        if (savedInstanceState == null) receive(intent, coldStart = true)
         showFinder(model)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Cold starts already open the finder. Only a warm start needs navigation.
-        if (intent.action == OPEN_FINDER) model.finderRequested = true else receive(intent)
+        receive(intent, coldStart = false)
     }
 
-    private fun receive(intent: Intent) {
+    private fun receive(intent: Intent, coldStart: Boolean) {
+        if (intent.action == OPEN_FINDER || intent.action == MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA) {
+            CameraLaunchProbe.record(intent, model.developerMode)
+            // On a warm launch the gallery must decide whether it can leave safely.
+            if (!coldStart) model.finderRequested = true
+            return
+        }
         if (intent.action !in setOf(Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)) return
         val incoming = runCatching {
             buildList {
@@ -76,7 +82,14 @@ class LockedCameraActivity : FinderActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (savedInstanceState == null) CameraLaunchProbe.record(intent, model.developerMode)
         showFinder(model)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // A second launch cannot change the screen's capabilities or trigger the shutter.
+        CameraLaunchProbe.record(intent, model.developerMode)
     }
 
     override fun onStop() {
@@ -170,6 +183,7 @@ internal class ShootModel @JvmOverloads constructor(
 
     fun updateDeveloperMode(enabled: Boolean) {
         prefs.edit { putBoolean("developerMode", enabled) }
+        if (!enabled) CameraLaunchProbe.clear()
         developerMode = enabled
     }
 

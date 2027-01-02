@@ -1,11 +1,16 @@
 package dev.koma.camera
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Log
 import android.view.KeyEvent
+import android.view.WindowManager
 import kotlin.math.abs
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -16,13 +21,50 @@ import org.junit.Test
 
 /** Do not open a real camera in automated tests. Use an empty emulator only. */
 class ShootDeviceTest {
+    @Suppress("DEPRECATION")
+    @Test fun secureCameraActionStartsAnIsolatedLiveFinder() {
+        assumeTrue(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
+        val test = InstrumentationRegistry.getInstrumentation()
+        val context = test.targetContext
+        test.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE)
+            .setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val info = context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            .single().activityInfo
+        assertTrue(info.exported)
+        assertEquals(LockedCameraActivity::class.java.name, info.targetActivity)
+        assertTrue(info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
+        assertTrue(info.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
+        ActivityScenario.launch<LockedCameraActivity>(intent).use { scenario ->
+            val end = SystemClock.elapsedRealtime() + 45000
+            do {
+                var ready = false
+                scenario.onActivity { a ->
+                    assertTrue(a.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+                    assertTrue(a.model.captureOnly)
+                    assertFalse(a.model.gallery)
+                    assertTrue(a.model.incoming.isEmpty())
+                    ready = a.shutter != null && !a.model.busy
+                }
+                if (ready) {
+                    Log.i("KOMA", "Secure camera action opened capture-only preview")
+                    return
+                }
+                Thread.sleep(200)
+            } while (SystemClock.elapsedRealtime() < end)
+            fail("Secure camera preview not ready")
+        }
+    }
+
     @Test fun volumeKeyCanShootAgainBeforeTheFirstRenderFinishes() {
         assumeTrue(Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish")
         val test = InstrumentationRegistry.getInstrumentation()
         val context = test.targetContext
         assumeTrue(Library.shots(context).none() && Library.pending(context) == 0)
         test.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+            .setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
             fun waitUntil(description: String, condition: (MainActivity, ShootModel) -> Boolean) {
                 val end = SystemClock.elapsedRealtime() + 45000
                 var ready = false
