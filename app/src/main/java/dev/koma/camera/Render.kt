@@ -23,7 +23,7 @@ object Render {
 
     fun preview(source: Source, recipe: Recipe): Bitmap = render(source, recipe, true).image
 
-    fun develop(source: Source, output: File, recipe: Recipe): Development {
+    fun develop(source: Source, output: File, recipe: Recipe, exifSource: File? = null): Development {
         val rendered = render(source, recipe, false)
         val bitmap = rendered.image
         val width = bitmap.width
@@ -35,7 +35,7 @@ object Render {
         } finally {
             bitmap.recycle()
         }
-        val original = checkNotNull(source.jpeg ?: source.dng)
+        val original = checkNotNull(exifSource ?: source.jpeg ?: source.dng)
         copyExif(original, output, width, height, recipe, rendered.tags)
         // The archive, not the renderer, determines whether the original is retained.
         val warning = rendered.diagnostic?.let { "$JPEG_FALLBACK（$it）" }

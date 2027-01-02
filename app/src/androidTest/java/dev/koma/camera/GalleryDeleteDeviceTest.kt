@@ -70,7 +70,11 @@ class GalleryDeleteDeviceTest {
             assertTrue(missing(checkNotNull(both.uri)))
             assertFalse(checkNotNull(both.raw).exists())
         } finally {
-            uris.forEach { resolver.delete(it, null, null) }
+            uris.forEach { uri ->
+                resolver.query(uri, arrayOf("_id"), null, null, null)?.use {
+                    if (it.moveToFirst()) resolver.delete(uri, null, null)
+                }
+            }
             dirs.forEach { it.deleteRecursively() }
         }
     }

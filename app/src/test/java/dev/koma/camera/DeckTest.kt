@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -61,7 +62,9 @@ class DeckTest {
                 activity.setContentView(finder)
                 finder.setContent {
                     MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = if (ui.snap) Peach else Mint)) {
-                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
+                        if (ui.settings) {
+                            Surface(Modifier.fillMaxSize()) { SettingsContent(ui) }
+                        } else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                             listOf(Color(0xff497187),Color(0xffadc4c9),Color(0xff415964))))) {
                             FinderOverlay(ui, false)
                             Deck(ui, false, null)
@@ -92,6 +95,8 @@ class DeckTest {
             ui.zoomBy(10f)
             assertEquals(ui.state.maxZoom, ui.recipe().crop)
             ui.settings = true
+            ui.ringStatus = RingStatus.WAITING
+            inspect("settings")
             ui.zoomBy(.5f)
             assertEquals(ui.state.maxZoom, ui.recipe().crop)
             ui.settings = false

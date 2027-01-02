@@ -171,15 +171,26 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
             advance(item, all)
         }
     }
-    fun save(item: Draft, recipe: Recipe) {
+    fun save(item: Draft, recipe: Recipe, overwrite: Boolean) {
         task("現像して保存しています", "保存できません。空き容量を確認してください") {
             try {
-                val warning = withContext(Dispatchers.IO) {
-                    Library.finish(c, item.dir, item.source, recipe)
+                if (overwrite) {
+                    val updated = withContext(Dispatchers.IO) {
+                        Library.overwrite(c, item, recipe)
+                        Library.shots(c).toList()
+                    }
+                    shots = updated
+                    detail = item.original?.id
+                    advance(item)
+                    message("写真を上書きしました")
+                } else {
+                    val warning = withContext(Dispatchers.IO) {
+                        Library.finish(c, item.dir, item.source, recipe)
+                    }
+                    advance(item)
+                    detail = null
+                    message(warning ?: "JPEGを「Pictures/KOMA」に保存しました")
                 }
-                advance(item)
-                detail = null
-                message(warning ?: "JPEGを「Pictures/KOMA」に保存しました")
             } catch (e: Exception) {
                 if (withContext(Dispatchers.IO) { File(item.dir, SaveRecord.RECORD).exists() }) {
                     advance(item)
@@ -233,7 +244,7 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
                 GalleryEditor(
                     editing, if (editing.original == null) queue.size else 1,
                     onCancel = { back() }, onSkip = { discard(editing, false) },
-                    onSave = { save(editing, it) }
+                    onSave = { recipe, overwrite -> save(editing, recipe, overwrite) }
                 )
             }
             page != null -> key(photos) {

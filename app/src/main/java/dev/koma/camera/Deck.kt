@@ -21,9 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.graphics.StrokeCap
@@ -87,7 +90,7 @@ private fun Modifier.panel() = clip(CircleShape).background(Panel)
 
 @Composable
 private fun Option(label: String, selected: Boolean, modifier: Modifier = Modifier,
-                   enabled: Boolean = true, click: () -> Unit) {
+                   enabled: Boolean = true, frame: Ratio? = null, click: () -> Unit) {
     val color by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
     Box(modifier.height(48.dp).clip(CircleShape).selectable(selected, enabled, role = Role.RadioButton, onClick = click)
         .padding(3.dp).background(color, CircleShape),
@@ -95,9 +98,35 @@ private fun Option(label: String, selected: Boolean, modifier: Modifier = Modifi
         val turn = LocalUpright.current
         val size = if (turn != 0f && label.length >= 4)
             (12f / LocalDensity.current.fontScale.coerceAtLeast(1f)).sp else 14.sp
-        Text(label, Modifier.quarterTurn(turn), fontSize = size, maxLines = 1,
-            letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color(0xff0f1916) else if (enabled) Color.White else Color.LightGray)
+        val ink = if (selected) Color(0xff0f1916) else if (enabled) Color.White else Color.LightGray
+        if (frame != null) RatioLabel(label, frame, ink)
+        else Text(label, Modifier.quarterTurn(turn), fontSize = size, maxLines = 1,
+            letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, color = ink)
+    }
+}
+
+@Composable
+private fun RatioLabel(label: String, ratio: Ratio, ink: Color) {
+    // Keep the long edge horizontal around the upright type in both orientations.
+    val width = when (ratio) {
+        Ratio.SQUARE -> 29.dp
+        Ratio.WIDE -> 38.dp
+        else -> 36.dp
+    }
+    Box(Modifier.quarterTurn(LocalUpright.current).size(width, width / ratio.aspect(true))
+        .drawBehind {
+            val stroke = 1.25.dp.toPx()
+            val arm = 4.5.dp.toPx()
+            for (x in -1..1 step 2) for (y in -1..1 step 2) {
+                val corner = Offset(center.x + x * (center.x - stroke / 2),
+                    center.y + y * (center.y - stroke / 2))
+                drawLine(ink, corner, corner - Offset(x * arm, 0f), stroke, StrokeCap.Square)
+                drawLine(ink, corner, corner - Offset(0f, y * arm), stroke, StrokeCap.Square)
+            }
+        }, contentAlignment = Alignment.Center) {
+        val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Text(label, fontWeight = FontWeight.SemiBold, color = ink, maxLines = 1,
+            fontSize = (12.5f / scale).sp, lineHeight = (16f / scale).sp, letterSpacing = 0.sp)
     }
 }
 
@@ -105,7 +134,7 @@ private fun Option(label: String, selected: Boolean, modifier: Modifier = Modifi
 private fun RatioBar(ui: FinderUi, horizontal: Boolean) {
     Row(Modifier.fillMaxWidth().panel()) {
         Ratio.entries.forEach { ratio ->
-            Option(ratio.label(horizontal), ui.ratio == ratio, Modifier.weight(1f), !ui.frozen) {
+            Option(ratio.label(horizontal), ui.ratio == ratio, Modifier.weight(1f), !ui.frozen, ratio) {
                 ui.choose(ratio)
             }
         }
@@ -130,7 +159,7 @@ private fun QuickRatio(ui: FinderUi, horizontal: Boolean, modifier: Modifier) {
     }.clickable(enabled = !ui.frozen, role = Role.Button, onClickLabel = "比率を選ぶ") {
         ui.quick = !ui.quick
     }.height(48.dp).widthIn(min = 74.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-        Text(ui.ratio.label(horizontal), Modifier.quarterTurn(LocalUpright.current), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+        RatioLabel(ui.ratio.label(horizontal), ui.ratio, Color.White)
     }
 }
 
@@ -344,50 +373,63 @@ internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
 internal fun SettingsSheet(ui: FinderUi) {
     ModalBottomSheet(onDismissRequest = { ui.settings = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
-            Text("撮影設定", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(16.dp))
-            fun store(key: String, value: Boolean) = ui.model.prefs.edit().putBoolean(key, value).apply()
-            GuideSetting("グリッド", ui.grid) { ui.grid = it; store("grid", it) }
-            GuideSetting("水平器", ui.level) { ui.level = it; store("level", it) }
-            GuideSetting("俯瞰ガイド", ui.overhead) { ui.overhead = it; store("overhead", it) }
-            if (!ui.snap && (ui.ringStatus != RingStatus.ABSENT ||
-                    android.os.Build.MODEL == "25128PNA1G" || android.os.Build.MODEL == "25128PNA1C")) {
-                if (ui.ringStatus == RingStatus.WAITING || ui.ringStatus == RingStatus.RECEIVED) {
-                    GuideSetting("リングの回転方向を反転", ui.reverseRing) {
-                        ui.reverseRing = it
-                        store("reverseRing", it)
-                    }
-                }
-                Text("ズームリング　${ui.ringStatus.label}", style = MaterialTheme.typography.bodyMedium,
-                    color = Color.LightGray)
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("セルフタイマー", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth().panel()) {
-                listOf(0,3,10).forEach { seconds ->
-                    Option(if (seconds == 0) "切" else "${seconds}秒", ui.timer == seconds,
-                        Modifier.weight(1f)) { ui.timer = seconds }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text("タップでピントを合わせ、上下にスワイプして明るさを調整します。ダブルタップでAE/AFを固定・解除できます。",
-                style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
-            Spacer(Modifier.height(14.dp))
-            TextButton(onClick = { ui.settings = false; ui.model.gallery = true }) {
-                Text("最近の撮影・写真の取り込み")
-            }
-            Spacer(Modifier.height(20.dp))
-        }
+        SettingsContent(ui)
     }
 }
 
 @Composable
-private fun GuideSetting(label: String, value: Boolean, set: (Boolean) -> Unit) {
+internal fun SettingsContent(ui: FinderUi) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
+        Text("撮影設定", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(16.dp))
+        fun store(key: String, value: Boolean) = ui.model.prefs.edit().putBoolean(key, value).apply()
+        GuideSetting("グリッド", ui.grid, painterResource(R.drawable.ic_grid_on)) { ui.grid = it; store("grid", it) }
+        GuideSetting("水平器", ui.level, painterResource(R.drawable.ic_straighten)) { ui.level = it; store("level", it) }
+        GuideSetting("俯瞰ガイド", ui.overhead, rememberVectorPainter(Icons.Default.Add)) { ui.overhead = it; store("overhead", it) }
+        if (!ui.snap && (ui.ringStatus != RingStatus.ABSENT ||
+                android.os.Build.MODEL == "25128PNA1G" || android.os.Build.MODEL == "25128PNA1C")) {
+            if (ui.ringStatus == RingStatus.WAITING || ui.ringStatus == RingStatus.RECEIVED) {
+                GuideSetting("リングの回転方向を反転", ui.reverseRing, rememberVectorPainter(Icons.Default.Refresh)) {
+                    ui.reverseRing = it
+                    store("reverseRing", it)
+                }
+            }
+            Text("ズームリング　${ui.ringStatus.label}", Modifier.padding(start = 36.dp), style = MaterialTheme.typography.bodySmall,
+                color = Color.LightGray)
+        }
+        Spacer(Modifier.height(12.dp))
+        SettingLabel("セルフタイマー", painterResource(R.drawable.ic_timer))
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().panel()) {
+            listOf(0,3,10).forEach { seconds ->
+                Option(if (seconds == 0) "切" else "${seconds}秒", ui.timer == seconds,
+                    Modifier.weight(1f)) { ui.timer = seconds }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("タップでピントを合わせ、上下にスワイプして明るさを調整します。ダブルタップでAE/AFを固定・解除できます。",
+            style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
+        Spacer(Modifier.height(14.dp))
+        TextButton(onClick = { ui.settings = false; ui.model.gallery = true }) {
+            Text("最近の撮影・写真の取り込み")
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun SettingLabel(label: String, icon: Painter?, modifier: Modifier = Modifier) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) Icon(icon, null, Modifier.size(24.dp), tint = Color.White)
+        Text(label, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun GuideSetting(label: String, value: Boolean, icon: Painter? = null, set: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).toggleable(value, role = Role.Switch, onValueChange = set),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.titleMedium)
+        SettingLabel(label, icon, Modifier.weight(1f))
         Switch(value, onCheckedChange = null)
     }
 }

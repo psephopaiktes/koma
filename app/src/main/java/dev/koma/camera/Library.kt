@@ -125,7 +125,8 @@ object Library {
 
     @Synchronized
     internal fun pending(context: Context) =
-        work(context).listFiles()?.count { it !in capturing && canRecover(it) } ?: 0
+        work(context).listFiles().orEmpty().count { it !in capturing && canRecover(it) } +
+            edits(context).listFiles().orEmpty().count { it.armed() }
 
     fun recover(context: Context): String? = withRenderer {
         val interrupted = synchronized(this) {
@@ -134,6 +135,15 @@ object Library {
         }
         var warning: String? = null
         var failures = 0
+        synchronized(deletionLock) {
+            for (dir in edits(context).listFiles().orEmpty()) {
+                try {
+                    restoreEdit(context, dir)
+                } catch (_: Exception) {
+                    failures++
+                }
+            }
+        }
         for (dir in interrupted) {
             try {
                 if (!SaveRecord.restoreCapture(dir)) continue
@@ -282,6 +292,92 @@ object Library {
         return job.warning
     }
 
+    // Only a published KOMA JPEG is editable in place. No import URI is ever a
+    // write target. Compare MediaStore's generation again after rendering.
+    internal fun editGeneration(c: Context, shot: Shot): Long? {
+        val uri = shot.uri ?: return null
+        val archiveDir = File(archive(c), shot.id)
+        if (shot.record.phase != SavePhase.DONE || shot.dir != archiveDir ||
+            archiveDir.canonicalFile != File(archive(c).canonicalFile, shot.id) ||
+            ContentUris.withAppendedId(collection, ContentUris.parseId(uri)) != uri) return null
+        val projection = arrayOf(M.OWNER_PACKAGE_NAME, M.DISPLAY_NAME, M.RELATIVE_PATH, M.MIME_TYPE,
+            M.IS_PENDING, M.IS_TRASHED, M.GENERATION_MODIFIED)
+        return c.contentResolver.query(uri, projection, null, null, null)?.use {
+            if (it.moveToFirst() && it.getString(0) == c.packageName &&
+                it.getString(1) == "KOMA_${shot.id}.jpg" && it.getString(2) == PATH &&
+                it.getString(3) == "image/jpeg" && it.getInt(4) == 0 && it.getInt(5) == 0 &&
+                !it.isNull(6)) it.getLong(6) else null
+        }
+    }
+
+    private fun edits(c: Context) = File(c.noBackupFilesDir, "edits")
+    private fun File.armed() = File(this, SaveRecord.RECORD).isFile
+
+    // The presence of a record in edits/<shot-id>/ means restore the previous
+    // JPEG and recipe together. The rollback copy is outside disposable drafts.
+    private fun restoreEdit(c: Context, undo: File) {
+        if (undo.armed()) {
+            val record = SaveRecord.read(undo)
+            val dir = File(archive(c), undo.name)
+            val shot = Shot(dir, record, null)
+            check(SaveRecord.read(dir).uri == record.uri && editGeneration(c, shot) != null)
+            val backup = File(undo, "before.jpg")
+            check(backup.length() in 4..MAX_INPUT)
+            writeChecked(c, checkNotNull(shot.uri), backup)
+            record.persist(dir)
+            check(File(undo, SaveRecord.RECORD).delete())
+        }
+        undo.deleteRecursively()
+    }
+
+    internal fun overwrite(c: Context, item: Draft, recipe: Recipe): Unit = withRenderer {
+        synchronized(deletionLock) {
+            val shot = checkNotNull(item.original)
+            val uri = checkNotNull(shot.uri)
+            check(item.canOverwrite && item.dir.parentFile == work(c) && !item.dir.armed())
+            fun unchanged() {
+                check(SaveRecord.read(shot.dir) == shot.record && editGeneration(c, shot) == item.generation) {
+                    "写真が変更されました。開き直すか、別で保存してください"
+                }
+            }
+            unchanged()
+            val undo = File(edits(c).ensure(), shot.id)
+            check(!undo.armed()) { "前の編集を復旧してからやり直してください" }
+            undo.ensure()
+            val original = File(undo, "before.jpg")
+            val output = File(item.dir, "edited.jpg")
+            val commit = File(undo, SaveRecord.RECORD)
+            try {
+                checkNotNull(c.contentResolver.openInputStream(uri)).use { input ->
+                    original.outputStream().use { dest ->
+                        check(copyBounded(input, dest, minOf(MAX_INPUT, undo.usableSpace - 64 * MIB)) >= 4)
+                        dest.fd.sync()
+                    }
+                }
+                // Preserve the JPEG's camera EXIF even if the DNG lacks an ExifIFD.
+                // Only the explicitly selected input is eligible for development.
+                val result = Render.develop(item.source, output, recipe, exifSource = original)
+                verifyJpeg(output, recipe)
+                val next = shot.record.copy(
+                    recipe = recipe.copy(keepRaw = shot.record.recipe.keepRaw,
+                        light = recipe.light ?: shot.record.recipe.light),
+                    usedRaw = result.usedRaw, warning = result.warning
+                )
+                unchanged()
+                shot.record.persist(undo)
+                writeChecked(c, uri, output)
+                next.persist(shot.dir)
+                check(commit.delete())
+            } finally {
+                // On failure retain the editor draft for a retry or Save As.
+                // An interrupted rollback keeps its marker for startup recovery.
+                restoreEdit(c, undo)
+                output.delete()
+            }
+            cancel(item.dir)
+        }
+    }
+
     /** Delete only the published copy of a confirmed shot. Never follow an import
      * URI or a changed MediaStore row. The same constraints apply at mutation time. */
     private fun removePublished(c: Context, shot: Shot) {
@@ -304,6 +400,7 @@ object Library {
         val root = archive(c)
         val dir = File(root, shot.id)
         check(dir == shot.dir && dir.canonicalFile == File(root.canonicalFile, shot.id))
+        check(!File(edits(c), shot.id).armed()) { "前の編集を復旧してからやり直してください" }
         val current = SaveRecord.read(dir)
         check(current == shot.record && current.phase == SavePhase.DONE && (jpeg || raw))
         val original = current.source(dir).dng

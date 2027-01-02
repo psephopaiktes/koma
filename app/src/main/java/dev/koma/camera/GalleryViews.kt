@@ -1,7 +1,11 @@
 package dev.koma.camera
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -13,7 +17,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -26,6 +32,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -67,10 +74,46 @@ private fun Choice(label: String, active: Boolean, modifier: Modifier = Modifier
 }
 
 @Composable
-private fun Footer(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically, content = content)
+private fun GridWithImportMenu(
+    selecting: Boolean, onFiles: () -> Unit, onPick: () -> Unit, content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember(selecting) { mutableStateOf(false) }
+    BackHandler(enabled = expanded) { expanded = false }
+    Box(Modifier.fillMaxSize()) {
+        val grid = Modifier.fillMaxSize()
+        Column(if (expanded) grid.clearAndSetSemantics {} else grid, content = content)
+        if (selecting) return@Box
+        if (expanded) {
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .32f))
+                .clearAndSetSemantics {}
+                .clickable(remember { MutableInteractionSource() }, indication = null) { expanded = false })
+        }
+        Column(Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            horizontalAlignment = Alignment.End) {
+            AnimatedVisibility(visible = expanded) {
+                Column(Modifier.padding(bottom = 12.dp), horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xffeaddff), contentColor = Color(0xff4f378a))
+                    Button(onClick = { expanded = false; onFiles() }, enabled = expanded,
+                        colors = colors, shape = CircleShape, modifier = Modifier.heightIn(min = 50.dp)) {
+                        Text("ファイル")
+                    }
+                    Button(onClick = { expanded = false; onPick() }, enabled = expanded,
+                        colors = colors, shape = CircleShape, modifier = Modifier.heightIn(min = 50.dp)) {
+                        Text("ギャラリー")
+                    }
+                }
+            }
+            val size by animateDpAsState(if (expanded) 48.dp else 56.dp, label = "ImportFabSize")
+            FloatingActionButton(onClick = { expanded = !expanded }, modifier = Modifier.size(size),
+                shape = if (expanded) CircleShape else RoundedCornerShape(16.dp),
+                containerColor = Color(0xff6750a4), contentColor = Color.White) {
+                if (expanded) Icon(Icons.Default.Close, "取り込みメニューを閉じる")
+                else Icon(Icons.Default.Add, "写真を取り込む")
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -88,7 +131,7 @@ internal fun GalleryGrid(
     val size = remember(raw) { rawSize(context, raw) }
     val results = photos.items
     val picked = results.filter { it.id in selected }
-    Column(Modifier.fillMaxSize()) {
+    GridWithImportMenu(picked.isNotEmpty(), onFiles, onPick) {
         TopRow(if (picked.isEmpty()) "最近の撮影" else "${picked.size}枚を選択中", onBack) {
             if (picked.isEmpty()) {
                 FilterChip(selected = rawOnly, onClick = onRawOnly, shape = CircleShape,
@@ -137,7 +180,9 @@ internal fun GalleryGrid(
             }
         } else {
             LazyVerticalGrid(GridCells.Adaptive(108.dp), state = grid, modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp,
+                    bottom = if (picked.isEmpty()) 88.dp else 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 items(results, key = { it.id }) { shot ->
                     val active = shot.id in selected
@@ -170,16 +215,12 @@ internal fun GalleryGrid(
                 }
             }
         }
-        Footer {
-            if (picked.isEmpty()) {
-                OutlinedButton(onClick = onFiles, modifier = Modifier.weight(1f).heightIn(min = 50.dp)) { Text("ファイル") }
-                Button(onClick = onPick, modifier = Modifier.weight(1.4f).heightIn(min = 50.dp)) { Text("写真を選ぶ") }
-            } else {
-                OutlinedButton({ onShare(picked) }, Modifier.weight(1f).heightIn(min = 50.dp),
-                    enabled = picked.all { it.record.uri != null }) { Text("JPEGを共有") }
-                if (picked.all { it.raw != null }) Button({ onExport(picked) },
-                    Modifier.weight(1.4f).heightIn(min = 50.dp)) { Text("RAWを書き出す") }
-            }
+        if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton({ onShare(picked) }, Modifier.weight(1f).heightIn(min = 50.dp),
+                enabled = picked.all { it.record.uri != null }) { Text("JPEGを共有") }
+            if (picked.all { it.raw != null }) Button({ onExport(picked) },
+                Modifier.weight(1.4f).heightIn(min = 50.dp)) { Text("RAWを書き出す") }
         }
     }
 }
@@ -282,7 +323,7 @@ private fun PhotoDetail(
             shot.record.warning?.let { Text(it, color = Peach, fontSize = 13.sp) }
             if (available || shot.raw != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onEdit, enabled = enabled, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                    Text(if (shot.raw != null) "再現像" else "仕上げを変更")
+                    Text("編集")
                 }
                 if (shot.raw != null) Button(onClick = onExport, enabled = enabled,
                     modifier = Modifier.weight(1.6f).heightIn(min = 48.dp)) {
@@ -300,7 +341,7 @@ private fun PhotoDetail(
 
 @Composable
 internal fun GalleryEditor(
-    item: Draft, remaining: Int, onCancel: () -> Unit, onSkip: () -> Unit, onSave: (Recipe) -> Unit
+    item: Draft, remaining: Int, onCancel: () -> Unit, onSkip: () -> Unit, onSave: (Recipe, Boolean) -> Unit
 ) {
     var recipe by remember { mutableStateOf(item.initial) }
     var last by remember { mutableStateOf<Recipe?>(null) }
@@ -326,7 +367,7 @@ internal fun GalleryEditor(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        TopRow(if (item.original == null) "取り込み  ·  ${item.format}" else "仕上げ  ·  ${item.format}", onCancel) {
+        TopRow("編集  ·  ${item.format}", onCancel) {
             if (remaining > 1) TextButton(onClick = onSkip) { Text("次へ  ·  残り$remaining") }
             else TextButton(onClick = onCancel) { Text("キャンセル") }
         }
@@ -361,9 +402,22 @@ internal fun GalleryEditor(
             } else if (item.original == null) {
                 Text("保存版には元の位置情報が残る場合があります。", color = GalleryGrey, fontSize = 12.sp)
             }
-            Button(onClick = { onSave(recipe) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                enabled = last == recipe && error == null) {
-                Text(if (item.original == null) "写真に保存" else "別に保存")
+            val ready = last == recipe && error == null
+            if (item.original != null && item.canOverwrite) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val button = Modifier.weight(1f).heightIn(min = 52.dp)
+                    Button(onClick = { onSave(recipe, true) }, modifier = button, enabled = ready) {
+                        Text("上書き保存")
+                    }
+                    OutlinedButton(onClick = { onSave(recipe, false) }, modifier = button, enabled = ready) {
+                        Text("別で保存")
+                    }
+                }
+            } else {
+                Button(onClick = { onSave(recipe, false) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    enabled = ready) {
+                    Text(if (item.original == null) "写真に保存" else "別で保存")
+                }
             }
         }
     }
