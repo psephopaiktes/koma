@@ -87,6 +87,16 @@ class DeckTest {
             assertEquals(Flash.OFF, ui.flash)
             ui.flash = Flash.AUTO
             inspect("camera")
+            ui.zoomBy(2f)
+            assertEquals(2f, ui.recipe().crop)
+            ui.zoomBy(10f)
+            assertEquals(ui.state.maxZoom, ui.recipe().crop)
+            ui.settings = true
+            ui.zoomBy(.5f)
+            assertEquals(ui.state.maxZoom, ui.recipe().crop)
+            ui.settings = false
+            ui.zoomBy(.01f)
+            assertEquals(1f, ui.recipe().crop)
             val before = ui.recipe()
             assertFalse(before.keepRaw)
             ui.target = androidx.compose.ui.geometry.Offset(.35f, .6f)
@@ -103,6 +113,9 @@ class DeckTest {
             assertEquals(Ratio.FILM,ui.ratio)
             assertEquals(Flash.ON, ui.flash)
             assertTrue(ui.retainOriginal)
+            val fixed = ui.recipe().crop
+            ui.zoomBy(2f)
+            assertEquals(fixed, ui.recipe().crop)
             inspect("snap")
             ui.choose(Ratio.WIDE)
             val retained = ui.recipe()
@@ -122,6 +135,66 @@ class DeckTest {
             assertFalse(restored.expanded)
             restored.switch(Look.SNAP)
             assertEquals(Ratio.WIDE, restored.ratio)
+        }
+    }
+
+    @Config(sdk = [33], qualifiers = "ja-rJP-w760dp-h360dp-land-xhdpi")
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    @Test fun landscapeKeepsControlsAtTheShutterEdge() {
+        Robolectric.buildActivity(MainActivity::class.java, Intent(Intent.ACTION_MAIN)).setup().use {
+            val activity = it.get()
+            val model = ViewModelProvider(activity)[ShootModel::class.java]
+            val main = shadowOf(Looper.getMainLooper())
+            repeat(20) {
+                if (model.busy) Thread.sleep(50)
+                main.idleFor(Duration.ofMillis(100))
+            }
+            assertFalse(model.busy)
+            val ui = freshFinder(model)
+            val primary = Lens("primary", 23)
+            ui.updateCamera(CameraState(listOf(Lens("wide", 14), primary, Lens("tele", 75)),
+                primary, ready = true, raw = true, flash = true))
+            fun inspect(name: String) {
+                val finder = ComposeView(activity)
+                activity.setContentView(finder)
+                finder.setContent {
+                    MaterialExpressiveTheme(colorScheme = darkColorScheme(primary = if (ui.snap) Peach else Mint)) {
+                        Box(Modifier.fillMaxSize().background(Color(0xff718698))) {
+                            Deck(ui, true, null)
+                        }
+                    }
+                }
+                main.idleFor(Duration.ofMillis(700))
+                val image = finder.drawToBitmap()
+                try {
+                    val output = File("build/reports/finder/$name.png")
+                    output.parentFile?.mkdirs()
+                    output.outputStream().use { stream ->
+                        assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, stream))
+                    }
+                    assertTrue(image.width > image.height)
+                    // No buttons or bars cross the central half of the composition.
+                    for (x in 3..5) for (y in 1..7) {
+                        assertEquals(0xff718698.toInt(), image.getPixel(image.width * x / 8, image.height * y / 8))
+                    }
+                } finally {
+                    image.recycle()
+                }
+            }
+            inspect("landscape")
+            ui.choose(Ratio.PRINT)
+            ui.switch(Look.SNAP)
+            assertTrue(ui.snap)
+            assertEquals(Flash.ON, ui.flash)
+            inspect("landscape-snap")
+            ui.toggle()
+            ui.quick = true
+            ui.choose(Ratio.WIDE)
+            assertFalse(ui.quick)
+            assertEquals(Ratio.WIDE, FinderUi(model).ratio)
+            inspect("landscape-folded")
+            ui.switch(Look.CAMERA)
+            assertEquals(Ratio.PRINT, ui.ratio)
         }
     }
 

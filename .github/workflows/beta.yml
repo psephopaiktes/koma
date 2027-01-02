@@ -2,7 +2,7 @@ name: KOMA beta
 on:
   push:
     branches: [main]
-    paths: ['dist/beta/**', '.github/workflows/beta.yml']
+    paths: ['dist/beta/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,6 +25,19 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" \
             --jq '.path == ".github/workflows/android.yml" and .head_branch == "main" and .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' | grep -Fx true
           gh run download "$run" --name KOMA-unsigned --dir "$RUNNER_TEMP/koma-beta"
+          # A previous signed release is optional once its artifact expires.
+          api="repos/$GITHUB_REPOSITORY/actions"
+          prior=$(gh api "$api/workflows/beta.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+          if [[ -n $prior ]]; then
+            [[ $prior =~ ^[1-9][0-9]*$ ]]
+            name=$(gh api "$api/runs/$prior/artifacts" \
+              --jq '.artifacts[] | select(.expired == false) | .name')
+            if [[ -n $name ]]; then
+              [[ $name =~ ^KOMA-[0-9][0-9A-Za-z._+-]*$ ]]
+              gh run download "$prior" --name "$name" --dir "$RUNNER_TEMP/koma-previous"
+            fi
+          fi
       - name: Restore and verify the signed APK
         id: apk
         run: |
@@ -40,24 +53,43 @@ jobs:
           export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           bt="$ANDROID_HOME/build-tools/35.0.0"
           if [[ ! -x "$bt/apksigner" ]]; then sdkmanager 'build-tools;35.0.0'; fi
-          "$bt/apksigner" verify --print-certs KOMA.apk | tee certs.txt
-          cert=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' certs.txt)
-          [[ $cert == 0a64b8da5db706e532f61c768cb364489bf887b4e3fae2f8e7ec44a78fb1719f ]]
-          "$bt/aapt" dump badging KOMA.apk > package.txt
-          head -n 1 package.txt
-          grep -Fq "package: name='dev.koma.camera.beta' " package.txt
+          verify_apk() {
+            "$bt/apksigner" verify --print-certs "$1" | tee certs.txt
+            cert=$(awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}' certs.txt)
+            [[ $cert == 0a64b8da5db706e532f61c768cb364489bf887b4e3fae2f8e7ec44a78fb1719f ]]
+            "$bt/aapt" dump badging "$1" > package.txt
+            head -n 1 package.txt
+            grep -Fq "package: name='dev.koma.camera.beta' " package.txt
+            code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" package.txt)
+            [[ $code =~ ^[1-9][0-9]*$ ]]
+          }
+          prior="$RUNNER_TEMP/koma-previous/KOMA.apk"
+          previous=0
+          if [[ -f $prior ]]; then
+            verify_apk "$prior"
+            previous=$code
+          fi
+          verify_apk KOMA.apk
+          if (( previous > 0 && previous < code )); then
+            echo "Checking upgrade from versionCode $previous to $code"
+            mv "$prior" upgrade-from.apk
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
           version=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" package.txt)
           [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Test signed install and in-place reinstall on API 33
+      - name: Test signed upgrade or in-place reinstall on API 33
         run: |
           set -euo pipefail
           source scripts/emulator.sh
           apk="$RUNNER_TEMP/koma-beta/KOMA.apk"
           app=dev.koma.camera.beta
-          adb install "$apk"
+          first="$RUNNER_TEMP/koma-beta/upgrade-from.apk"
+          if [[ ! -f $first ]]; then first="$apk"; fi
+          adb install "$first"
           adb shell pm grant "$app" android.permission.CAMERA
           adb install -r "$apk"
+          adb shell dumpsys package "$app" | grep -F 'versionCode=${{ steps.apk.outputs.code }} '
           adb shell dumpsys package "$app" | grep -F 'android.permission.CAMERA: granted=true'
           adb shell am start -W -n "$app/dev.koma.camera.MainActivity" | grep -F 'Status: ok'
           sleep 3

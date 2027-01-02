@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,6 +28,7 @@ import androidx.lifecycle.AndroidViewModel
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ShootModel>()
     internal var shutter: (() -> Unit)? = null
+    internal var rotaryZoom: ((Float) -> Unit)? = null
     internal var permitted by mutableStateOf(false)
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -97,6 +100,19 @@ class MainActivity : ComponentActivity() {
             model.incoming = incoming
             model.gallery = true
         }
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        val zoom = rotaryZoom
+        if (zoom != null && event.actionMasked == MotionEvent.ACTION_SCROLL &&
+            event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
+            val steps = event.getAxisValue(MotionEvent.AXIS_SCROLL)
+            if (steps.isFinite() && steps != 0f) {
+                zoom(steps)
+                return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
     }
 
     private fun shutterKey(code: Int) = code == KeyEvent.KEYCODE_VOLUME_DOWN ||

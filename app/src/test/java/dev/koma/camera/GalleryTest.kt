@@ -24,6 +24,43 @@ private fun photo(id: Int, raw: Boolean = true): Shot {
 }
 
 class GalleryTest {
+    private fun saved(id: Int, hasRaw: Boolean = true, hasJpeg: Boolean = true): Shot {
+        val item = photo(id, hasRaw)
+        return item.copy(record = item.record.copy(phase = SavePhase.DONE,
+            uri = if (hasJpeg) "content://media/$id" else null))
+    }
+
+    @Test fun deleteMovesToTheNextSurvivorAndHandlesEndAndEmptyPages() {
+        val (newest, middle, oldest) = listOf(saved(3), saved(2), saved(1))
+        val before = GalleryPhotos(listOf(newest, middle, oldest), false)
+        val after = GalleryPhotos(listOf(saved(4), newest, oldest), false)
+        assertEquals(oldest.id, before.afterRemoval(middle.id, after))
+        assertEquals(newest.id, before.afterRemoval(oldest.id, GalleryPhotos(listOf(newest), false)))
+        assertNull(before.afterRemoval(middle.id, GalleryPhotos(emptyList(), false)))
+        assertNull(before.afterRemoval(null, after))
+    }
+
+    @Test fun deletingJpegsDefaultsToKeepingEveryOriginalAndRawOnlyPages() {
+        val pair = saved(3)
+        val jpeg = saved(2, hasRaw = false)
+        val raw = saved(1, hasJpeg = false)
+        val all = listOf(pair, jpeg, raw)
+        val before = GalleryPhotos(all, true)
+        val after = GalleryPhotos(listOf(saved(3, hasJpeg = false), raw), true)
+        assertEquals(listOf(pair, jpeg), GalleryPhotos(all, false).items)
+        assertEquals(listOf(pair, raw), before.items)
+        assertEquals(pair.id, before.afterRemoval(pair.id, after))
+        val request = Deletion(all)
+        assertEquals(2, request.jpegCount)
+        assertEquals(listOf(DeleteTarget(pair, true, false), DeleteTarget(jpeg, true, false)),
+            request.targets(includeRaw = false))
+        assertEquals(listOf(DeleteTarget(pair, true, true), DeleteTarget(jpeg, true, false),
+            DeleteTarget(raw, false, true)), request.targets(includeRaw = true))
+        assertEquals(listOf(DeleteTarget(pair, false, true)),
+            Deletion(listOf(pair), rawOnly = true).targets(includeRaw = false))
+        assertTrue(Deletion(listOf(raw)).rawOnly)
+    }
+
     @Test fun rawFilterPreservesGridOrderAndTracksShotAcrossReloads() {
         val shots = listOf(photo(4), photo(3, false), photo(2), photo(1))
         val current = shots[2].id
@@ -57,7 +94,7 @@ class GallerySwipeTest {
             var current: Shot? = null
             activity.setContent {
                 GalleryDetail(photos.items, checkNotNull(photos.pageOf("2-test")), 0,
-                    onPage = { current = it }, onBack = {}, onEdit = {}, onShare = {}, onExport = {}, onDelete = {})
+                    onPage = { current = it }, onBack = {}, onEdit = {}, onShare = {}, onExport = {}, onDelete = {}, onDeleteRaw = {})
             }
             main.idleFor(700, TimeUnit.MILLISECONDS)
             assertEquals("2-test", current?.id)

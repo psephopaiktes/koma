@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Bundle
 import android.provider.BaseColumns
@@ -20,6 +21,7 @@ import java.util.UUID
 
 internal data class Shot(val dir: File, val record: SaveRecord, val raw: File?) {
     val rawBytes = raw?.length() ?: 0L
+    val rawAlone get() = record.phase == SavePhase.DONE && record.uri == null && raw != null
     val id get() = dir.name
     val uri get() = record.uri?.let(Uri::parse)
     val time get() = id.substringBefore('-').toLong()
@@ -280,6 +282,49 @@ object Library {
         return job.warning
     }
 
+    /** Delete only the published copy of a confirmed shot. Never follow an import
+     * URI or a changed MediaStore row. The same constraints apply at mutation time. */
+    private fun removePublished(c: Context, shot: Shot) {
+        val uri = checkNotNull(shot.uri)
+        check(ContentUris.withAppendedId(collection, ContentUris.parseId(uri)) == uri)
+        val target = row(c, shot.id, uri) ?: return // already removed outside KOMA
+        check(target.uri == uri && target.state == RowState.PUBLISHED)
+        if (target.trashed) return // Never empty the system trash.
+        val selection = "${M.DISPLAY_NAME}=? AND ${M.OWNER_PACKAGE_NAME}=? AND ${M.MIME_TYPE}=? " +
+            "AND ${M.RELATIVE_PATH}=? AND ${M.IS_PENDING}=0 AND ${M.IS_TRASHED}=0"
+        val args = arrayOf("KOMA_${shot.id}.jpg", c.packageName, "image/jpeg", PATH)
+        check(c.contentResolver.delete(uri, selection, args) == 1)
+    }
+
+    private val deletionLock = Any()
+
+    /** A stale confirmation must not act on a different record. Finish JPEG
+     * removal first so that a provider error never destroys a retained RAW. */
+    internal fun delete(c: Context, shot: Shot, jpeg: Boolean, raw: Boolean): Unit = synchronized(deletionLock) {
+        val root = archive(c)
+        val dir = File(root, shot.id)
+        check(dir == shot.dir && dir.canonicalFile == File(root.canonicalFile, shot.id))
+        val current = SaveRecord.read(dir)
+        check(current == shot.record && current.phase == SavePhase.DONE && (jpeg || raw))
+        val original = current.source(dir).dng
+        if (original != null) {
+            check(current.recipe.keepRaw && original.parentFile == dir && original.canonicalFile == File(dir.canonicalFile, original.name) &&
+                original.name in setOf("capture.dng", "input"))
+        }
+        if (raw) check(shot.raw != null && shot.raw == original && current.recipe.keepRaw)
+        if (jpeg) removePublished(c, shot)
+        if (raw && original != null && original.exists()) check(original.delete())
+
+        val remaining = current.copy(
+            uri = if (jpeg) null else current.uri,
+            dng = if (raw) null else current.dng
+        )
+        if (remaining.uri == null && remaining.dng == null) {
+            check(File(dir, SaveRecord.RECORD).delete())
+            dir.delete() // Never recursively delete unknown files.
+        } else remaining.persist(dir)
+    }
+
     internal fun shots(context: Context): Sequence<Shot> =
         archive(context).listFiles().orEmpty().sortedByDescending { it.name }.asSequence().mapNotNull { dir ->
             runCatching {
@@ -302,5 +347,29 @@ internal fun thumb(c: Context, shot: Shot, size: Int): Bitmap? = try {
         c.contentResolver.loadThumbnail(checkNotNull(shot.uri), Size(size, size), null)
 } catch (_: Exception) { null }
 
+// Providers may serve a small cached thumbnail even when a larger size is
+// requested. Decode the published JPEG for judging color and detail in the pager.
+internal fun detailBitmap(c: Context, shot: Shot): Bitmap? {
+    val uri = shot.uri ?: return null
+    if (shot.record.phase != SavePhase.DONE) return null
+    return try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(c.contentResolver, uri)) { decoder, info, _ ->
+            val w = info.size.width
+            val h = info.size.height
+            val edge = maxOf(w, h)
+            if (edge > 2048) decoder.setTargetSize(
+                (2048L * w / edge).toInt().coerceAtLeast(1),
+                (2048L * h / edge).toInt().coerceAtLeast(1)
+            )
+        }
+    } catch (_: Exception) {
+        thumb(c, shot, 1500)
+    } catch (_: OutOfMemoryError) {
+        null
+    }
+}
+
 suspend fun latestThumb(context: Context): Bitmap? = Library.shots(context)
-    .take(16).firstNotNullOfOrNull { if (Library.visible(context, it)) thumb(context, it, 192) else null }
+    .filterNot { it.rawAlone }.take(16).firstNotNullOfOrNull {
+        if (Library.visible(context, it)) thumb(context, it, 192) else null
+    }

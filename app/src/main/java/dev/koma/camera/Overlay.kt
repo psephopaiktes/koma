@@ -100,10 +100,7 @@ private fun Modifier.metering(ui: FinderUi): Modifier = semantics {
             if (event.changes.size > 1) {
                 pinch = true
                 previousAt = -1_000
-                val factor = event.calculateZoom()
-                if (!ui.snap && !ui.frozen && factor.isFinite()) {
-                    ui.zoom = (ui.crop * factor).coerceIn(1f, ui.state.maxZoom.coerceAtLeast(1f))
-                }
+                ui.zoomBy(event.calculateZoom())
                 event.changes.forEach { it.consume() }
             }
             val point = event.changes.first()

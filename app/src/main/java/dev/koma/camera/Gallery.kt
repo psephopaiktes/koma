@@ -36,7 +36,17 @@ private fun Throwable.localized(fallback: String): String =
 internal class GalleryPhotos(shots: List<Shot>?, val rawOnly: Boolean) {
     val loading = shots == null
     val raw = shots.orEmpty().filter { it.raw != null }
-    val items = if (rawOnly) raw else shots.orEmpty()
+    val items = if (rawOnly) raw else shots.orEmpty().filterNot { it.rawAlone }
+
+    /** Keep the current ID when a RAW remains in this filter. Otherwise move to
+     * the next older photo, or back one at the end, even if a new shot arrived. */
+    fun afterRemoval(id: String?, updated: GalleryPhotos): String? {
+        val index = pageOf(id) ?: return null
+        val remaining = updated.items.mapTo(hashSetOf()) { it.id }
+        return items.drop(index).firstOrNull { it.id in remaining }?.id
+            ?: items.take(index).lastOrNull { it.id in remaining }?.id
+            ?: updated.items.firstOrNull()?.id
+    }
 
     fun pageOf(id: String?): Int? = id?.let { target ->
         items.indexOfFirst { it.id == target }.takeIf { it >= 0 }
@@ -59,7 +69,7 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
     val page = remember(photos, detail) { photos.pageOf(detail) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var export by remember { mutableStateOf<List<Shot>>(emptyList()) }
-    var delete by remember { mutableStateOf<Shot?>(null) }
+    var deletion by remember { mutableStateOf<Deletion?>(null) }
     var destination by remember { mutableStateOf<List<Shot>>(emptyList()) }
     var queue by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var draft by remember { mutableStateOf<Draft?>(null) }
@@ -230,13 +240,16 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
                 GalleryDetail(
                     photos.items, page, change, onPage = { detail = it.id }, onBack = { back() },
                     onEdit = { openDraft(null, it) }, onShare = { share(listOf(it), false) },
-                    onExport = { export = listOf(it) }, onDelete = { delete = it }
+                    onExport = { export = listOf(it) },
+                    onDelete = { deletion = Deletion(listOf(it)) },
+                    onDeleteRaw = { deletion = Deletion(listOf(it), rawOnly = true) }
                 )
             }
             else -> GalleryGrid(
                 photos, grid, change, pending, selected, onRawOnly = { rawOnly = !rawOnly },
                 onSelect = { selected = it }, onOpen = { detail = it.id }, onBack = { back() },
                 onShare = { share(it, false) }, onExport = { export = it },
+                onDelete = { deletion = Deletion(it) },
                 onPick = {
                     runCatching {
                         choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -268,22 +281,36 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
             }.onFailure { destination = emptyList(); message("保存先を開けません") }
         })
     }
-    delete?.let { shot ->
-        AlertDialog(
-            onDismissRequest = { delete = null }, title = { Text("RAWだけ削除しますか？") },
-            text = { Text("DNG原本 1枚（${rawSize(c, listOf(shot))}）は復元できません。完成JPEGは残ります。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    delete = null
-                    task("RAWを削除しています", "RAWを削除できませんでした") {
-                        withContext(Dispatchers.IO) { check(shot.raw?.delete() == true) }
-                        detail = null
-                        change++
+    deletion?.let { request ->
+        DeleteDialog(request, onDismiss = { deletion = null }) { includeRaw ->
+            deletion = null
+            task("削除しています", "写真を削除できませんでした") {
+                val before = photos
+                val opened = detail
+                val targets = request.targets(includeRaw)
+                val (failed, remaining) = withContext(Dispatchers.IO) {
+                    val failures = mutableSetOf<String>()
+                    for (target in targets) {
+                        try {
+                            Library.delete(c, target.shot, target.jpeg, target.raw)
+                        } catch (_: Exception) {
+                            failures += target.shot.id
+                        }
                     }
-                }) { Text("RAWだけ削除", color = Peach) }
-            },
-            dismissButton = { TextButton(onClick = { delete = null }) { Text("キャンセル") } }
-        )
+                    failures to Library.shots(c).toList()
+                }
+                shots = remaining
+                detail = before.afterRemoval(opened, GalleryPhotos(remaining, rawOnly))
+                selected = if (opened == null) failed else emptySet()
+                change++
+                message(when {
+                    failed.isNotEmpty() -> "${failed.size}件の削除を完了できませんでした"
+                    request.rawOnly -> "RAWを${targets.size}枚削除しました"
+                    request.raw.isNotEmpty() && !includeRaw -> "JPEGを削除しました。原本は「RAWあり」に残っています"
+                    else -> "${targets.size}枚削除しました"
+                })
+            }
+        }
     }
     importError?.let { text ->
         AlertDialog(

@@ -47,6 +47,9 @@ internal class FinderUi(val model: ShootModel) {
     var remaining by mutableIntStateOf(0)
     var exposure by mutableFloatStateOf(0f)
     var zoom by mutableFloatStateOf(1f)
+        private set
+    var ringStatus by mutableStateOf(RingStatus.UNKNOWN)
+    var reverseRing by mutableStateOf(prefs.getBoolean("reverseRing", false))
     var preferred by mutableStateOf(prefs.getString("lens", null))
     var target by mutableStateOf<Offset?>(null)
     var touched by mutableLongStateOf(0L)
@@ -70,6 +73,12 @@ internal class FinderUi(val model: ShootModel) {
     val crop get() = if (snap) snapCrop(state.lens?.mm ?: 23, state.maxZoom)
         else zoom.coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
     val retainOriginal get() = model.keepRaw && state.ready && state.raw
+
+    fun zoomBy(factor: Float) {
+        if (snap || frozen || settings || model.error != null || !state.ready ||
+            !factor.isFinite() || factor <= 0f) return
+        zoom = (crop * factor).coerceIn(1f, state.maxZoom.coerceAtLeast(1f))
+    }
 
     fun changeRaw(enabled: Boolean) {
         if (frozen || !state.ready || (enabled && !state.raw)) return
@@ -200,6 +209,8 @@ internal fun Finder(activity: MainActivity, model: ShootModel) {
         activity.shutter = if (active && !ui.settings && ui.state.ready) ui::shoot else null
         onDispose { activity.shutter = null }
     }
+    CameraRing(activity, ui, active && activity.permitted && ui.state.ready && !ui.snap &&
+        !ui.frozen && !ui.settings && model.error == null)
     val horizontal = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     var retry by remember { mutableIntStateOf(0) }
     val preparing = active && !ui.state.ready && ui.state.error == null && activity.permitted

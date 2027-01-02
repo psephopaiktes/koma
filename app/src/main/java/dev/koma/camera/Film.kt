@@ -117,14 +117,15 @@ private fun encode(x: Float, noise: Float): Int {
     return (gamma[index] + noise + 0.5f).toInt().coerceIn(0, 255)
 }
 
-// Uncalibrated composite responses. No automatic exposure normalization, guessed
-// shutter speed, depth blur or simulated flash. The two inputs have different whites.
+// RAW Camera has its own measured tone response. Snap and display inputs retain
+// their separate exposure paths. No depth blur or simulated flash.
 internal class Film(
     private val frame: RenderFrame,
     recipe: Recipe,
     private val raw: Boolean,
     private val seed: Int,
-    baselineEv: Double = 0.0
+    baselineEv: Double = 0.0,
+    private val camera: CameraLight = CameraLight.identity
 ) {
     private val snap = recipe.look == Look.SNAP
     private val exposure = SnapExposure.forShot(recipe, raw)
@@ -141,7 +142,10 @@ internal class Film(
     // toe and shoulder. Display sources already have a shoulder; avoid applying it twice.
     internal fun tone(x: Float): Float {
         if (raw) {
-            if (!snap) return x * (x + 0.28f) / (x * (x + 0.545f) + 0.24f)
+            if (!snap) {
+                val h = camera.map(x)
+                return h * (h + 0.28f) / (h * (h + 0.545f) + 0.24f)
+            }
             val h = exposure?.printLight(x) ?: x
             return h * (h + 0.12f) / (h * (h + 0.38f) + 0.195f)
         }
@@ -165,7 +169,12 @@ internal class Film(
         // and negative scene channels until the output gamut is known.
         val cap = min(v / max(0.00001f, lum - minOf(r, g, b)),
             (1f - v) / max(0.00001f, maxOf(r, g, b) - lum))
-        val color = min(cap, sat * v / max(lum, 0.00001f))
+        val target = sat * v / max(lum, 0.00001f)
+        // Roll bright colors toward the display gamut boundary instead of
+        // pinning a channel to its maximum over an entire patch of sky.
+        val color = if (!snap && raw && cap > 0f && target > .75f * cap) {
+            cap * (1f - .25f / (1f + 4f * (target / cap - .75f)))
+        } else min(cap, target)
         var red = v + (r - lum) * color
         var green = v + (g - lum) * color
         var blue = v + (b - lum) * color
@@ -214,6 +223,11 @@ internal class Film(
                 var b = row[i + 2]
                 var detail = 0f
                 var scale = multiplier
+                if (!snap && raw) {
+                    r *= camera.red
+                    g *= camera.green
+                    b *= camera.blue
+                }
                 if (snap) {
                     val l = max(i - 3, 0)
                     val right = min(i + 3, row.size - 3)

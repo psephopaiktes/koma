@@ -1,6 +1,8 @@
 package dev.koma.camera
 
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.view.Surface
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
@@ -28,12 +30,56 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlin.math.roundToInt
+
+// Lay out only the controls in portrait coordinates. Rotating the layout layer
+// also rotates pointer coordinates, keeping ratio scrubbing and lens scrolling
+// parallel to the physical rails. The viewfinder and its gestures stay untouched.
+private val LocalUpright = staticCompositionLocalOf { 0f }
+
+private fun Modifier.quarterTurn(degrees: Float): Modifier {
+    if (degrees == 0f) return this
+    return layout { measurable, bounds ->
+        val child = measurable.measure(Constraints(
+            bounds.minHeight, bounds.maxHeight, bounds.minWidth, bounds.maxWidth
+        ))
+        layout(child.height, child.width) {
+            child.placeWithLayer((child.height - child.width) / 2, (child.width - child.height) / 2) {
+                rotationZ = degrees
+            }
+        }
+    }
+}
+
+// Switching between the two landscape poses need not change configuration.
+@Composable
+private fun landscapeTurn(): Float {
+    val view = LocalView.current
+    fun angle() = if (view.display?.rotation == Surface.ROTATION_270) -90f else 90f
+    var turn by remember(view) { mutableFloatStateOf(angle()) }
+    DisposableEffect(view) {
+        val service = view.context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayChanged(id: Int) { if (id == view.display?.displayId) turn = angle() }
+            override fun onDisplayAdded(id: Int) = Unit
+            override fun onDisplayRemoved(id: Int) = Unit
+        }
+        service?.registerDisplayListener(listener, null)
+        turn = angle()
+        onDispose { service?.unregisterDisplayListener(listener) }
+    }
+    return turn
+}
 
 private val Panel = Color(0xc0121717)
 
@@ -46,7 +92,11 @@ private fun Option(label: String, selected: Boolean, modifier: Modifier = Modifi
     Box(modifier.height(48.dp).clip(CircleShape).selectable(selected, enabled, role = Role.RadioButton, onClick = click)
         .padding(3.dp).background(color, CircleShape),
         contentAlignment = Alignment.Center) {
-        Text(label, fontSize = 14.sp, maxLines = 1, fontWeight = FontWeight.SemiBold,
+        val turn = LocalUpright.current
+        val size = if (turn != 0f && label.length >= 4)
+            (12f / LocalDensity.current.fontScale.coerceAtLeast(1f)).sp else 14.sp
+        Text(label, Modifier.quarterTurn(turn), fontSize = size, maxLines = 1,
+            letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold,
             color = if (selected) Color(0xff0f1916) else if (enabled) Color.White else Color.LightGray)
     }
 }
@@ -80,28 +130,32 @@ private fun QuickRatio(ui: FinderUi, horizontal: Boolean, modifier: Modifier) {
     }.clickable(enabled = !ui.frozen, role = Role.Button, onClickLabel = "比率を選ぶ") {
         ui.quick = !ui.quick
     }.height(48.dp).widthIn(min = 74.dp).padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-        Text(ui.ratio.label(horizontal), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+        Text(ui.ratio.label(horizontal), Modifier.quarterTurn(LocalUpright.current), fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
     }
 }
 
 @Composable
 private fun ModeBar(ui: FinderUi) {
     val enabled = !ui.frozen
+    val turn = LocalUpright.current
+    val thickness = if (turn == 0f) 48.dp else 60.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).panel()) {
-            Option("一眼", !ui.snap, Modifier.weight(.9f), enabled) { ui.switch(Look.CAMERA) }
-            Option("スナップ", ui.snap, Modifier.weight(1.3f), enabled) { ui.switch(Look.SNAP) }
+        Row(Modifier.weight(1f).height(thickness).panel()) {
+            Option("一眼", !ui.snap, Modifier.weight(.9f).fillMaxHeight(), enabled) { ui.switch(Look.CAMERA) }
+            Option("スナップ", ui.snap, Modifier.weight(1.3f).fillMaxHeight(), enabled) { ui.switch(Look.SNAP) }
         }
         val lens = ui.state.lens
         if (ui.snap) {
             val mm = (ui.crop * (lens?.mm ?: 23)).roundToInt()
-            Box(Modifier.weight(1f).height(48.dp).panel(), contentAlignment = Alignment.Center) {
-                Text("$mm mm 相当", fontWeight = FontWeight.Medium, fontSize = 14.sp, color = Color.White)
+            Box(Modifier.weight(1f).height(thickness).panel(), contentAlignment = Alignment.Center) {
+                Text(if (turn == 0f) "$mm mm 相当" else "$mm mm\n相当",
+                    Modifier.quarterTurn(turn), textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Medium, fontSize = 14.sp, color = Color.White)
             }
         } else {
             val scroll = rememberScrollState()
             val lenses = ui.state.lenses
-            BoxWithConstraints(Modifier.weight(1f).height(48.dp).panel(), contentAlignment = Alignment.Center) {
+            BoxWithConstraints(Modifier.weight(1f).height(thickness).panel(), contentAlignment = Alignment.Center) {
                 val width = maxOf(48.dp, maxWidth / lenses.size.coerceAtLeast(1))
                 val current = lenses.indexOfFirst { it.id == lens?.id }
                 val offset = with(androidx.compose.ui.platform.LocalDensity.current) {
@@ -111,12 +165,12 @@ private fun ModeBar(ui: FinderUi) {
                     if (current >= 0) scroll.animateScrollTo(offset.coerceAtLeast(0))
                 }
                 if (lenses.isEmpty()) {
-                    Text("レンズ", color = Color.White, fontSize = 13.sp)
+                    Text("レンズ", Modifier.quarterTurn(turn), color = Color.White, fontSize = 13.sp)
                 }
                 Row(Modifier.horizontalScroll(scroll)) {
                     lenses.forEach {
                         Option(if (lenses.size == 1) "${it.mm} mm" else it.mm.toString(), lens?.id == it.id,
-                            Modifier.width(width), enabled) { ui.switch(Look.CAMERA, it.id) }
+                            Modifier.width(width).height(thickness), enabled) { ui.switch(Look.CAMERA, it.id) }
                     }
                 }
             }
@@ -126,6 +180,7 @@ private fun ModeBar(ui: FinderUi) {
 
 @Composable
 private fun RawSwitch(ui: FinderUi) {
+    val turn = LocalUpright.current
     val checked = ui.model.keepRaw
     val enabled = !ui.frozen && ui.state.ready && (ui.state.raw || checked)
     val unavailable = checked && ui.state.ready && !ui.state.raw
@@ -134,13 +189,13 @@ private fun RawSwitch(ui: FinderUi) {
             contentDescription = "RAW原本を保管"
             if (unavailable) stateDescription = "このレンズはRAW非対応、JPEGのみ"
         }
-        .padding(start = 16.dp, end = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("RAW", color = if (enabled && !unavailable) Color.White else Color.LightGray,
+        .padding(start = 16.dp, end = 8.dp).height(if (turn == 0f) 48.dp else 60.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("RAW", Modifier.quarterTurn(turn), color = if (enabled && !unavailable) Color.White else Color.LightGray,
             textDecoration = if (unavailable) TextDecoration.LineThrough else TextDecoration.None,
             fontSize = 14.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.width(8.dp))
         Switch(checked, onCheckedChange = ui::changeRaw, enabled = enabled,
-            modifier = Modifier.clearAndSetSemantics {},
+            modifier = Modifier.quarterTurn(turn).clearAndSetSemantics {},
             thumbContent = if (checked) ({
                 Icon(if (unavailable) Icons.Default.Close else Icons.Default.Check, null, Modifier.size(16.dp))
             }) else null)
@@ -242,57 +297,32 @@ private fun Fold(ui: FinderUi) {
 @Composable
 internal fun BoxScope.Deck(ui: FinderUi, horizontal: Boolean, thumb: Bitmap?) {
     val insets = WindowInsets.safeDrawing
-    // Snap can open with flash on and the controls folded. Keep its current
-    // state visible and reachable at the same position in both layouts.
-    if (ui.showFlash) {
-        if (!horizontal) {
-            Row(Modifier.align(Alignment.TopCenter).windowInsetsPadding(insets)
-                .padding(horizontal = 12.dp, vertical = 12.dp).widthIn(max = 490.dp).fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                FlashControl(ui)
-                if (ui.expanded) {
-                    RawSwitch(ui)
-                    Adjust(ui)
+    val turn = if (horizontal) landscapeTurn() else 0f
+    CompositionLocalProvider(LocalUpright provides turn) {
+        Box(Modifier.matchParentSize().windowInsetsPadding(insets).quarterTurn(-turn)) {
+            if (ui.showFlash) {
+                Row(Modifier.align(Alignment.TopCenter).padding(12.dp)
+                    .widthIn(max = 490.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.quarterTurn(turn)) { FlashControl(ui) }
+                    if (ui.expanded) {
+                        RawSwitch(ui)
+                        Box(Modifier.quarterTurn(turn)) { Adjust(ui) }
+                    }
                 }
             }
-        } else {
-            Column(Modifier.align(Alignment.TopStart).windowInsetsPadding(insets).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlashControl(ui)
-                    if (ui.expanded) Adjust(ui)
-                }
-                if (ui.expanded) RawSwitch(ui)
-            }
-        }
-    }
-    if (!horizontal) {
-        Column(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(insets).padding(14.dp)
-            .widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (ui.expanded) ModeBar(ui)
-            if (ui.expanded || ui.quick) RatioBar(ui, false)
-            if (!ui.expanded) QuickRatio(ui, false, Modifier)
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                Box(Modifier.align(Alignment.CenterStart)) { Thumbnail(ui, thumb) }
-                Box(Modifier.align(Alignment.Center)) { ShotButton(ui) }
-                Box(Modifier.align(Alignment.CenterEnd)) { Fold(ui) }
-            }
-        }
-    } else {
-        Row(Modifier.align(Alignment.CenterEnd).windowInsetsPadding(insets).padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.widthIn(max = 318.dp), horizontalAlignment = Alignment.End,
+            Column(Modifier.align(Alignment.BottomCenter).padding(14.dp)
+                .widthIn(max = 420.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (ui.expanded) ModeBar(ui)
-                if (ui.expanded || ui.quick) RatioBar(ui, true)
-                if (!ui.expanded) QuickRatio(ui, true, Modifier)
-            }
-            Column(Modifier.fillMaxHeight().padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.CenterHorizontally) {
-                Fold(ui)
-                ShotButton(ui)
-                Thumbnail(ui, thumb)
+                if (ui.expanded || ui.quick) RatioBar(ui, horizontal)
+                if (!ui.expanded) QuickRatio(ui, horizontal, Modifier)
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    Box(Modifier.align(Alignment.CenterStart).quarterTurn(turn)) { Thumbnail(ui, thumb) }
+                    Box(Modifier.align(Alignment.Center).quarterTurn(turn)) { ShotButton(ui) }
+                    Box(Modifier.align(Alignment.CenterEnd)) { Fold(ui) }
+                }
             }
         }
     }
@@ -321,6 +351,17 @@ internal fun SettingsSheet(ui: FinderUi) {
             GuideSetting("グリッド", ui.grid) { ui.grid = it; store("grid", it) }
             GuideSetting("水平器", ui.level) { ui.level = it; store("level", it) }
             GuideSetting("俯瞰ガイド", ui.overhead) { ui.overhead = it; store("overhead", it) }
+            if (!ui.snap && (ui.ringStatus != RingStatus.ABSENT ||
+                    android.os.Build.MODEL == "25128PNA1G" || android.os.Build.MODEL == "25128PNA1C")) {
+                if (ui.ringStatus == RingStatus.WAITING || ui.ringStatus == RingStatus.RECEIVED) {
+                    GuideSetting("リングの回転方向を反転", ui.reverseRing) {
+                        ui.reverseRing = it
+                        store("reverseRing", it)
+                    }
+                }
+                Text("ズームリング　${ui.ringStatus.label}", style = MaterialTheme.typography.bodyMedium,
+                    color = Color.LightGray)
+            }
             Spacer(Modifier.height(12.dp))
             Text("セルフタイマー", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
