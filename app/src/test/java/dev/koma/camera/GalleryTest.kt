@@ -61,6 +61,31 @@ class GalleryTest {
         assertTrue(Deletion(listOf(raw)).rawOnly)
     }
 
+    @Test fun missingJpegsCannotLeaveEmptyTilesOrBecomeShareAndDeleteTargets() {
+        val jpeg = saved(3, hasRaw = false)
+        val pair = saved(2)
+        val other = saved(1)
+        assertNull(jpeg.forGallery(false))
+        assertNull(saved(4, hasRaw = false, hasJpeg = false).forGallery(false))
+        val retained = requireNotNull(pair.forGallery(false))
+        assertSame(pair.record, retained.record)
+        assertTrue(retained.rawAlone)
+        assertFalse(retained.hasJpeg)
+        assertEquals(pair, retained.forGallery(true))
+        val available = listOf(retained, other)
+        val grid = GalleryPhotos(available, false)
+        assertEquals(listOf(other), grid.items)
+        assertEquals(setOf(other.id), grid.remainingSelection(setOf(jpeg.id, pair.id, other.id)))
+        assertTrue(grid.remainingSelection(setOf(jpeg.id)).isEmpty())
+        assertEquals(available, GalleryPhotos(available, true).items)
+        val delete = Deletion(available)
+        assertEquals(1, delete.jpegCount)
+        assertEquals(listOf(DeleteTarget(other, true, false)), delete.targets(includeRaw = false))
+        assertTrue(Deletion(listOf(retained)).rawOnly)
+        val uncertain = jpeg.copy(record = jpeg.record.copy(phase = SavePhase.UNKNOWN))
+        assertSame(uncertain, uncertain.forGallery(false))
+    }
+
     @Test fun rawFilterPreservesGridOrderAndTracksShotAcrossReloads() {
         val shots = listOf(photo(4), photo(3, false), photo(2), photo(1))
         val current = shots[2].id

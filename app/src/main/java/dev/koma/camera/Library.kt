@@ -19,11 +19,24 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
 
-internal data class Shot(val dir: File, val record: SaveRecord, val raw: File?) {
+internal data class Shot(
+    val dir: File, val record: SaveRecord, val raw: File?,
+    private val missingJpeg: Boolean = false
+) {
     val rawBytes = raw?.length() ?: 0L
-    val rawAlone get() = record.phase == SavePhase.DONE && record.uri == null && raw != null
+    val hasJpeg get() = !missingJpeg && record.uri != null
+    val rawAlone get() = record.phase == SavePhase.DONE && !hasJpeg && raw != null
     val id get() = dir.name
-    val uri get() = record.uri?.let(Uri::parse)
+    val uri get() = if (hasJpeg) record.uri?.let(Uri::parse) else null
+
+    // A trash restore can make the same URI readable again. Only change this
+    // view of a finished shot, never the durable record or recovery inputs.
+    fun forGallery(published: Boolean): Shot? = when {
+        record.phase != SavePhase.DONE -> this
+        published && record.uri != null -> if (missingJpeg) copy(missingJpeg = false) else this
+        raw != null -> copy(missingJpeg = true)
+        else -> null
+    }
     val time get() = id.substringBefore('-').toLong()
     val rawName get() = "KOMA_${id}.dng"
 }
@@ -442,13 +455,52 @@ object Library {
         } else remaining.persist(dir)
     }
 
-    internal fun shots(context: Context): Sequence<Shot> =
+    private fun records(context: Context): Sequence<Shot> =
         archive(context).listFiles().orEmpty().sortedByDescending { it.name }.asSequence().mapNotNull { dir ->
             runCatching {
                 val record = SaveRecord.read(dir)
-                val raw = record.source(dir).dng?.takeIf { record.recipe.keepRaw && it.isFile }
+                val raw = record.source(dir).dng?.takeIf { record.recipe.keepRaw && it.isFile && it.length() > 0L }
                 Shot(dir, record, raw)
             }.getOrNull()
+        }
+
+    /** Read only the MediaStore rows referenced by this batch of archived shots.
+     * Match owner and name too: recycled IDs must not expose unrelated photos.
+     * A provider failure falls back to individual checks, never archive cleanup. */
+    private fun publishedNames(c: Context, batch: List<Shot>): Map<String, String> {
+        val ids = batch.mapNotNull { shot ->
+            if (shot.record.phase != SavePhase.DONE) null
+            else shot.uri?.lastPathSegment?.toLongOrNull()?.toString()
+        }
+        if (ids.isEmpty()) return emptyMap()
+        val args = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_EXCLUDE)
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_EXCLUDE)
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${BaseColumns._ID} IN (${ids.joinToString(",") { "?" }})")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, ids.toTypedArray())
+        }
+        val columns = arrayOf(BaseColumns._ID, M.DISPLAY_NAME, M.OWNER_PACKAGE_NAME, M.IS_PENDING, M.IS_TRASHED)
+        val result = hashMapOf<String, String>()
+        checkNotNull(c.contentResolver.query(collection, columns, args, null)).use { rows ->
+            while (rows.moveToNext()) {
+                if (rows.getString(2) != c.packageName || rows.getInt(3) != 0 || rows.getInt(4) != 0) continue
+                val name = rows.getString(1) ?: continue
+                val uri = ContentUris.withAppendedId(collection, rows.getLong(0))
+                result[uri.toString()] = name
+            }
+        }
+        return result
+    }
+
+    internal fun shots(context: Context): Sequence<Shot> =
+        records(context).chunked(200).flatMap { batch ->
+            val names = runCatching { publishedNames(context, batch) }.getOrNull()
+            batch.mapNotNull { shot ->
+                val published = if (names == null) visible(context, shot) else
+                    names[shot.record.uri]?.contains(shot.id) == true
+                shot.forGallery(published)
+            }
         }
 
     internal fun visible(context: Context, shot: Shot): Boolean = runCatching {

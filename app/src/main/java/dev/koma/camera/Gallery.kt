@@ -1,6 +1,10 @@
 package dev.koma.camera
 
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +51,9 @@ internal class GalleryPhotos(shots: List<Shot>?, val rawOnly: Boolean) {
             ?: items.take(index).lastOrNull { it.id in remaining }?.id
             ?: updated.items.firstOrNull()?.id
     }
+
+    fun remainingSelection(ids: Set<String>): Set<String> =
+        if (ids.isEmpty()) ids else items.mapNotNullTo(mutableSetOf()) { it.id.takeIf(ids::contains) }
 
     fun pageOf(id: String?): Int? = id?.let { target ->
         items.indexOfFirst { it.id == target }.takeIf { it >= 0 }
@@ -213,13 +220,44 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
         }
     }
     BackHandler { back() }
-    LifecycleResumeEffect(Unit) {
-        change++
-        onPauseOrDispose {}
+
+    // Reconcile the visible selection and pager by ID before the next composition.
+    // A refresh must never retarget a pending delete to another photo.
+    fun refresh(updated: List<Shot>) {
+        if (shots == updated) return
+        val next = GalleryPhotos(updated, rawOnly)
+        if (shots != null && detail != null && next.pageOf(detail) == null) {
+            detail = GalleryPhotos(shots, rawOnly).afterRemoval(detail, next)
+        }
+        selected = next.remainingSelection(selected)
+        shots = updated
     }
-    LaunchedEffect(change, CaptureQueue.revision) {
+    var mediaChange by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(c) {
+        change++
+        val handler = Handler(Looper.getMainLooper())
+        val reload = Runnable { mediaChange++ }
+        val observer = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                handler.removeCallbacks(reload)
+                handler.postDelayed(reload, 250L)
+            }
+        }
+        // Volume-specific events and the aggregate external collection are both
+        // used by media providers. Coalesce notifications from multi-photo edits.
+        val resolver = c.contentResolver
+        val primary = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        for (uri in listOf(primary, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)) {
+            runCatching { resolver.registerContentObserver(uri, true, observer) }
+        }
+        onPauseOrDispose {
+            runCatching { resolver.unregisterContentObserver(observer) }
+            handler.removeCallbacks(reload)
+        }
+    }
+    LaunchedEffect(change, CaptureQueue.revision, mediaChange) {
         val result = withContext(Dispatchers.IO) { Library.shots(c).toList() to Library.pending(c) }
-        shots = result.first
+        refresh(result.first)
         pending = result.second
     }
     LaunchedEffect(photos) {
@@ -258,6 +296,12 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
             }
             else -> GalleryGrid(
                 photos, grid, change, pending, selected, onRawOnly = { rawOnly = !rawOnly },
+                onMissing = { missing ->
+                    // The file can disappear between the batch query and opening the tile.
+                    shots?.let { current ->
+                        refresh(current.mapNotNull { if (it == missing) it.forGallery(false) else it })
+                    }
+                },
                 onSelect = { selected = it }, onOpen = { detail = it.id }, onBack = { back() },
                 onShare = { share(it, false) }, onExport = { export = it },
                 onDelete = { deletion = Deletion(it) },
@@ -312,7 +356,7 @@ fun Gallery(onBack: () -> Unit, incoming: List<Uri>, onConsumed: () -> Unit, def
                 }
                 shots = remaining
                 detail = before.afterRemoval(opened, GalleryPhotos(remaining, rawOnly))
-                selected = if (opened == null) failed else emptySet()
+                selected = if (opened == null) GalleryPhotos(remaining, rawOnly).remainingSelection(failed) else emptySet()
                 change++
                 message(when {
                     failed.isNotEmpty() -> "${failed.size}件の削除を完了できませんでした"

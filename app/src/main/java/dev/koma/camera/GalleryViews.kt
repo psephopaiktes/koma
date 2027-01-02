@@ -128,7 +128,7 @@ internal fun GalleryGrid(
     onRawOnly: () -> Unit,
     onSelect: (Set<String>) -> Unit, onOpen: (Shot) -> Unit, onBack: () -> Unit,
     onShare: (List<Shot>) -> Unit, onExport: (List<Shot>) -> Unit, onDelete: (List<Shot>) -> Unit,
-    onPick: () -> Unit, onFiles: () -> Unit, onRetry: () -> Unit
+    onPick: () -> Unit, onFiles: () -> Unit, onRetry: () -> Unit, onMissing: (Shot) -> Unit = {}
 ) {
     val context = LocalContext.current
     val rawOnly = photos.rawOnly
@@ -194,11 +194,12 @@ internal fun GalleryGrid(
                     fun toggle() {
                         onSelect(if (active) selected - shot.id else selected + shot.id)
                     }
-                    val image by produceState<Bitmap?>(null, change) {
+                    val image by produceState<Bitmap?>(null, change, shot) {
                         value = null
-                        value = withContext(Dispatchers.IO) {
-                            if (Library.visible(context, shot)) thumb(context, shot, 400) else null
-                        }
+                        if (!shot.hasJpeg || shot.record.phase != SavePhase.DONE) return@produceState
+                        val readable = withContext(Dispatchers.IO) { Library.visible(context, shot) }
+                        if (readable) value = withContext(Dispatchers.IO) { thumb(context, shot, 400) }
+                        else onMissing(shot)
                     }
                     Box(Modifier.aspectRatio(1f).background(GalleryPanel)
                         .semantics { this.selected = active }
@@ -223,7 +224,7 @@ internal fun GalleryGrid(
         if (picked.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton({ onShare(picked) }, Modifier.weight(1f).heightIn(min = 50.dp),
-                enabled = picked.all { it.record.uri != null }) { Text("JPEGを共有") }
+                enabled = picked.all { it.hasJpeg }) { Text("JPEGを共有") }
             if (picked.all { it.raw != null }) Button({ onExport(picked) },
                 Modifier.weight(1.4f).heightIn(min = 50.dp)) { Text("RAWを書き出す") }
         }

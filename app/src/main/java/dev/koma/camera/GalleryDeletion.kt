@@ -28,11 +28,11 @@ internal data class DeleteTarget(val shot: Shot, val jpeg: Boolean, val raw: Boo
  * never becomes a target through a pager change or a background save. */
 internal class Deletion(private val items: List<Shot>, rawOnly: Boolean = false) {
     val raw = items.filter { it.raw != null }
-    val jpegCount = if (rawOnly) 0 else items.count { it.record.uri != null }
+    val jpegCount = if (rawOnly) 0 else items.count { it.hasJpeg }
     val rawOnly = jpegCount == 0
 
     fun targets(includeRaw: Boolean): List<DeleteTarget> = items.mapNotNull { shot ->
-        val jpeg = !rawOnly && shot.record.uri != null
+        val jpeg = !rawOnly && shot.hasJpeg
         val dng = (rawOnly || includeRaw) && shot.raw != null
         if (jpeg || dng) DeleteTarget(shot, jpeg, dng) else null
     }
