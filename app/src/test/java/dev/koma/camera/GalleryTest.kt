@@ -1,10 +1,10 @@
 package dev.koma.camera
 
+import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
-import android.content.Intent
 import androidx.activity.compose.setContent
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -42,8 +42,10 @@ class GalleryTest {
     }
 }
 
+// Use a separate Android runtime from the finder render test. Robolectric resets
+// the Choreographer between activities but Compose can retain the previous frame clock.
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "ja-rJP-w360dp-h760dp-port-xxhdpi")
+@Config(sdk = [34], qualifiers = "ja-rJP-w360dp-h760dp-port-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class GallerySwipeTest {
     @Test fun swipesFromOpenedPhotoInBothDirectionsEvenWhenJpegIsMissing() {

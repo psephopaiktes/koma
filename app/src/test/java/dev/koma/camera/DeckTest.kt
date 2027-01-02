@@ -55,6 +55,7 @@ class DeckTest {
                     }
                 }
             }
+            val previews = mutableSetOf<Int>()
             fun inspect(name: String) {
                 main.idleFor(Duration.ofMillis(700))
                 val root = activity.window.decorView
@@ -66,6 +67,7 @@ class DeckTest {
                     assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,stream))
                 }
                 image.recycle()
+                assertTrue("Expected distinct finder frames: $name", previews.add(output.readBytes().contentHashCode()))
             }
             val icon = activity.getDrawable(R.mipmap.ic_launcher) as AdaptiveIconDrawable
             assertNotNull(icon.monochrome)
